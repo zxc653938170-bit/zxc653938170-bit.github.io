@@ -1,0 +1,45 @@
+<!doctype html>
+<!--
+  《贺兰山冰雪大世界》—— 单文件 3D 滑雪竞速游戏
+  © 2026 贺兰山冰雪大世界 · 原创作品（含代码、角色模型、美术与音频），未经授权不得商用。
+
+  ⚠ 版权声明（请勿删除）：
+  本文件是编译产物。浏览器天然可下载、可反编译，因此这里**不靠技术手段**防盗，
+  而是留下可核验的归属证据：
+    · 线上站点 https://zxc653938170-bit.github.io/helan-ski/ 的发布记录
+    · 对应源码仓库的提交历史（时间戳 + 作者 + 完整工程）
+  任何未经授权的转载、修改、商用均属侵权。
+-->
+<html lang="zh-CN" data-groomer="tripo">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+    <!-- 手机端必须横屏：竖屏时由 ui/mobile.ts 盖一层转屏提示；这两个 meta 让支持的浏览器直接横过来 -->
+    <meta name="screen-orientation" content="landscape" />
+    <meta name="x5-orientation" content="landscape" />
+    <meta name="full-screen" content="yes" />
+    <meta name="x5-fullscreen" content="true" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="description" content="贺兰山冰雪大世界 · 3D 滑雪竞速游戏（Three.js + TypeScript）" />
+    <meta name="author" content="贺兰山冰雪大世界（zxc653938170-bit）" />
+    <meta name="copyright" content="© 2026 贺兰山冰雪大世界 · 原创作品，未经授权不得商用" />
+    <link rel="icon" href="data:," />
+    <title>贺兰山冰雪大世界 · 竞速计时赛</title>
+    <script type="module" crossorigin src="./assets/index-Bp9lfiaH.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-7JJMNtok.css">
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+    <canvas id="fx"></canvas>
+    <div id="ui"></div>
+    <div id="boot" role="status" aria-live="polite">
+      <div class="boot-card">
+        <span>贺兰山冰雪大世界</span>
+        <small>正在准备雪道与雪场灯光</small>
+        <div class="boot-meter"><i></i></div>
+      </div>
+    </div>
+  </body>
+</html>
