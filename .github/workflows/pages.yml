@@ -19,7 +19,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -67,6 +67,7 @@ jobs:
       pages: write
       id-token: write
       contents: read
+      actions: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -77,10 +78,60 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
+      - name: Clean stale github-pages artifacts from earlier attempts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          raw = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"],
+              text=True,
+          )
+          for item in json.loads(raw).get("artifacts", []):
+              if item.get("name") == "github-pages" and not item.get("expired"):
+                  print("Deleting previous-attempt artifact:", item["id"], flush=True)
+                  subprocess.check_call(
+                      ["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/artifacts/{item['id']}"],
+                      stdout=subprocess.DEVNULL,
+                  )
+          PY
+
       - name: Package static site
         uses: actions/upload-pages-artifact@v3
         with:
           path: .
+
+      - name: Verify github-pages artifact is indexed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, time
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          deadline = time.time() + 60
+          while True:
+              raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/artifacts?name=github-pages"],
+                  text=True,
+              )
+              items = [
+                  a for a in json.loads(raw).get("artifacts", [])
+                  if a.get("name") == "github-pages" and not a.get("expired")
+              ]
+              if len(items) == 1:
+                  print("Artifact indexed:", items[0]["id"], flush=True)
+                  break
+              if time.time() > deadline:
+                  raise SystemExit(f"Expected exactly 1 github-pages artifact, found {len(items)}")
+              print(f"Artifact index not ready yet ({len(items)} found), retrying...", flush=True)
+              time.sleep(3)
+          PY
 
       - name: Deploy to GitHub Pages
         id: deployment
