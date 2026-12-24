@@ -1,0 +1,1 @@
+window.PORTRAIT_EDITION = {"src": "assets/mbti-16-fullbody-flow-nano-banana-3.jpg", "types": ["INTJ", "INTP", "ENTJ", "ENTP", "INFJ", "INFP", "ENFJ", "ENFP", "ISTJ", "ISFJ", "ESTJ", "ESFJ", "ISTP", "ISFP", "ESTP", "ESFP"], "model": "Nano Banana 3", "sha256": "35ea331412253034409c9fdbf0e7428b82ce1bfee7fe060ff47b28f7cbd0cff6"};

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2eee4">
+  <title>街角画像馆 · 可逆折叠动作研究</title>
+  <link rel="stylesheet" href="fold-study.css">
+  <script defer src="fold-study.js"></script>
+</head>
+<body>
+  <main class="page">
+    <header class="topbar">
+      <a class="brand" href="index.html" aria-label="返回街角画像馆">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span><strong>街角画像馆</strong><small>纸艺动作研究</small></span>
+      </a>
+      <span class="study-tag"><i></i> 六题机制样片</span>
+    </header>
+
+    <section class="study" aria-label="可逆折叠体验">
+      <div class="answer-pane">
+        <div class="eyebrow">FOLD STUDY · 01</div>
+        <h1>每个选择，<br>都改变纸的方向。</h1>
+        <p class="lede">选项会决定这一片纸向哪边折、显出怎样的受光面。可以回到前面改选，之后的折叠会跟着重新演算。</p>
+
+        <div class="progress" aria-label="答题进度">
+          <div class="progress-line"><span id="stepLabel">第 1 步 · 共 6 步</span><span id="savedLabel">尚未落折</span></div>
+          <div class="track"><i id="progressFill"></i></div>
+          <div class="milestones"><span>纸面</span><span>躯干</span><span>四肢</span><span>衣褶</span><span>成形</span></div>
+        </div>
+
+        <article class="question" aria-live="polite">
+          <div class="q-meta"><span id="questionNumber">问题 01</span><span>动作研究 · 不计分</span></div>
+          <h2 id="questionText"></h2>
+          <div class="scale-hint"><span>不太像我</span><span>很像我</span></div>
+          <div class="answers" id="answers" role="group" aria-label="选择最贴近自己的程度"></div>
+        </article>
+
+        <div class="navigation">
+          <button id="backButton" class="button secondary" type="button">← 上一步</button>
+          <button id="nextButton" class="button primary" type="button" disabled>折下一片 →</button>
+        </div>
+        <p class="fineprint">这是折叠动作样片，不计算或推测人格类型。答案只保存在此页面。</p>
+      </div>
+
+      <section class="art-pane" aria-labelledby="artHeading">
+        <div class="art-heading">
+          <div><div class="eyebrow">正在折成</div><h2 id="artHeading">一位匿名纸艺旅人</h2></div>
+          <span class="work-number"><i></i> 纸样 01</span>
+        </div>
+        <div class="workbench">
+          <div class="light-source" aria-hidden="true"></div>
+          <svg id="paperFigure" viewBox="0 0 720 760" role="img" aria-label="一位由立体纸片逐步折成的匿名旅人">
+            <defs>
+              <linearGradient id="sheet" x1="0" y1="0" x2=".85" y2="1">
+                <stop offset="0" stop-color="#fffdf6"/>
+                <stop offset=".58" stop-color="#eee7d8"/>
+                <stop offset="1" stop-color="#d4c8b4"/>
+              </linearGradient>
+              <linearGradient id="shade" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#fffdf6"/>
+                <stop offset="1" stop-color="#bbae98"/>
+              </linearGradient>
+              <linearGradient id="paperSide" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#b7a88e"/>
+                <stop offset="1" stop-color="#887b68"/>
+              </linearGradient>
+              <filter id="softShadow" x="-60%" y="-60%" width="220%" height="240%">
+                <feGaussianBlur stdDeviation="12"/>
+              </filter>
+              <filter id="paperGrain">
+                <feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="2" seed="14"/>
+                <feColorMatrix values=".22 0 0 0 .72 .22 0 0 0 .68 .22 0 0 0 .59 0 0 0 .09 0"/>
+                <feBlend in="SourceGraphic" mode="multiply"/>
+              </filter>
+            </defs>
+            <rect x="24" y="22" width="672" height="716" rx="30" class="board"/>
+            <rect x="39" y="37" width="642" height="686" rx="24" class="board-inner"/>
+            <path class="sheet-ground" d="M215 126 505 126 505 626 215 626Z"/>
+            <ellipse class="figure-shadow" cx="365" cy="665" rx="141" ry="24" filter="url(#softShadow)"/>
+            <ellipse class="figure-contact" cx="365" cy="660" rx="119" ry="16"/>
+
+            <!-- A folded guide sheet stays visible beneath independently hinged study pieces. -->
+            <g class="figure-base" aria-hidden="true">
+              <path class="base-crease" d="M215 126 360 376 505 126M215 626 360 376 505 626M360 126 360 626M215 376 505 376"/>
+              <path class="base-crease" d="M250 151 470 151 470 601 250 601Z"/>
+            </g>
+
+            <g class="fold-piece" data-piece="torso" style="--hinge-x:50%;--hinge-y:50%">
+              <path class="paper-face" d="M313 247 350 228 391 231 425 254 421 345 399 389 365 407 325 389 301 345Z"/>
+              <path class="paper-side" d="m301 345 24 44 40 18v-20l-34-18Z"/>
+              <path class="facet facet-warm" d="m313 247 37-19 7 109-33-29Z"/>
+              <path class="facet facet-cool" d="m357 337 64 8-22 44-34 18Z"/>
+              <path class="crease" d="m314 248 44 89 63-83"/>
+              <path class="crease-light" d="m313 245 45 88 63-82"/>
+              <path class="edge" d="m301 345 24 44 40 18 34-18 22-44"/>
+            </g>
+
+            <g class="fold-piece" data-piece="legLeft" style="--hinge-x:50%;--hinge-y:5%">
+              <path class="paper-face" d="m326 388 38 15 1 128-19 108-32-7 5-112-14-45Z"/>
+              <path class="paper-side" d="m314 475 14 45-5 112 17 4 9-112-8-104Z"/>
+              <path class="facet facet-cool" d="m326 388 38 15-12 104-32-32Z"/>
+              <path class="facet facet-warm" d="m352 507 13 24-19 108-17-4Z"/>
+              <path class="crease" d="m326 389 19 115-17 129"/>
+              <path class="crease-light" d="m328 387 19 115-17 129"/>
+              <path class="edge" d="m326 388 38 15 1 128-19 108-32-7 5-112-14-45Z"/>
+            </g>
+
+            <g class="fold-piece" data-piece="legRight" style="--hinge-x:50%;--hinge-y:5%">
+              <path class="paper-face" d="m365 403 38-15 27 87-14 45 5 112-32 7-19-108Z"/>
+              <path class="paper-side" d="m414 475-14 45 5 112-17 4-9-112 8-104Z"/>
+              <path class="facet facet-warm" d="m403 388-38 15 12 104 32-32Z"/>
+              <path class="facet facet-cool" d="m377 507-13 24 19 108 17-4Z"/>
+              <path class="crease" d="m403 389-19 115 17 129"/>
+              <path class="crease-light" d="m401 387-19 115 17 129"/>
+              <path class="edge" d="m365 403 38-15 27 87-14 45 5 112-32 7-19-108Z"/>
+            </g>
+
+            <g class="fold-piece" data-piece="arms" style="--hinge-x:50%;--hinge-y:20%">
+              <path class="paper-face" d="m301 260 26 15-19 95-33 83-25-13 25-89Z"/>
+              <path class="paper-face second" d="m416 260-26 15 19 95 33 83 25-13-25-89Z"/>
+              <path class="paper-side" d="m275 440 25 13 12-30-24-13Z"/>
+              <path class="paper-side" d="m442 453-25-13-12-30 24-13Z"/>
+              <path class="facet facet-warm" d="m301 260 26 15-34 59-24-8Z"/>
+              <path class="facet facet-cool" d="m416 260-26 15 34 59 24-8Z"/>
+              <path class="crease" d="m300 265-21 86-28 77m166-163 21 86 28 77"/>
+              <path class="crease-light" d="m302 263-21 86-28 77m164-163 21 86 28 77"/>
+              <path class="edge" d="m301 260 26 15-19 95-33 83-25-13 25-89Zm115 0-26 15 19 95 33 83 25-13-25-89Z"/>
+            </g>
+
+            <g class="fold-piece" data-piece="coat" style="--hinge-x:50%;--hinge-y:5%">
+              <path class="paper-face" d="m304 320 25-29 33 18 35-18 25 29-20 104-39 24-40-24Z"/>
+              <path class="paper-side" d="m323 424 40 24 39-24-6 18-34 25-34-25Z"/>
+              <path class="facet facet-warm" d="m304 320 25-29 33 18-14 59Z"/>
+              <path class="facet facet-cool" d="m362 309 35-18 25 29-44 57Z"/>
+              <path class="crease" d="m329 291 33 77 35-77m-35 77v80"/>
+              <path class="crease-light" d="m327 289 35 76 35-76m-35 76v79"/>
+              <path class="edge" d="m304 320 25-29 33 18 35-18 25 29-20 104-39 24-40-24Z"/>
+            </g>
+
+            <g class="fold-piece" data-piece="head" style="--hinge-x:50%;--hinge-y:90%">
+              <path class="paper-face" d="m325 151 19-24 45-3 27 21 8 39-15 34-23 18-52-12-21-29Z"/>
+              <path class="paper-side" d="m333 224 52 12 24-18-10 22-31 18-31-18Z"/>
+              <path class="facet facet-warm" d="m325 151 19-24 45-3-9 42-45 12Z"/>
+              <path class="facet facet-cool" d="m380 166 36-21 8 39-15 34-25-27Z"/>
+              <path class="crease" d="m344 127 36 39 36-21m-36 21 8 69"/>
+              <path class="crease-light" d="m342 125 38 39 36-21m-36 21 8 68"/>
+              <path class="edge" d="m325 151 19-24 45-3 27 21 8 39-15 34-23 18-52-12-21-29Z"/>
+              <path class="face-cover" d="m347 173 34-6 23 20-18 25-35-5-13-18Z"/>
+            </g>
+
+            <g class="sheet-marks" aria-hidden="true">
+              <path d="M114 95h44M114 103h27M568 95h38M568 103h24"/>
+              <circle cx="126" cy="124" r="2"/><circle cx="138" cy="124" r="2"/><circle cx="150" cy="124" r="2"/>
+            </g>
+          </svg>
+          <span class="corner-note">街角画室 · 纸上成形</span>
+        </div>
+        <div class="art-status"><span id="artCaption">纸张平铺，折轴尚未合拢。</span><span id="foldCount">0 / 6</span></div>
+        <div class="fold-legend"><span><i class="legend-high"></i>受光折面</span><span><i class="legend-shadow"></i>折入阴影</span><span id="motionCaption">每次选择只改变当前这一步</span></div>
+      </section>
+    </section>
+    <footer class="footer"><span>街角画像馆</span><span>可逆折叠 · 确定性重绘 · 不做人格判定</span><button id="restartButton" type="button">重新开始</button></footer>
+  </main>
+</body>
+</html>

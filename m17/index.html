@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1e2326">
+  <title>一石成形 · 雕塑人格工坊</title>
+  <link rel="icon" href="../m16/favicon.svg">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="./style.css?v=20261222-m17v8">
+  <script type="importmap">{"imports":{"three":"../m16/vendor/three.module.min.js"}}</script>
+  <script src="../scales.js"></script>
+  <script src="../profiles.js"></script>
+</head>
+<body>
+<main class="atelier">
+  <!-- LEFT: Dark Florentine Pietra Serena Gallery Stage -->
+  <section class="stage" aria-label="大理石雕塑展台">
+    <header class="stage-header">
+      <a class="brand" href="../index.html" aria-label="一石成形，返回画廊">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#c48a52" d="m4 20 8-8 2 2-8 8z"/>
+          <path fill="#c8d0d6" d="m11 11 4-7 5 5-7 4z"/>
+          <rect x="3" y="3" width="4" height="4" fill="#d9c6aa" opacity=".8"/>
+        </svg>
+        <b>一石成形</b>
+      </a>
+      <nav class="stage-nav">
+        <a class="ghost-btn" href="../m16/index.html">折纸旧版</a>
+        <button id="workshop" class="ghost-btn" aria-haspopup="dialog">工坊预览</button>
+        <button id="sound" class="ghost-btn" aria-label="石声" aria-pressed="true">
+          <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 7h4l5-4v14l-5-4H2Z" fill="currentColor" opacity=".82"/><path class="wave" d="M14 7q3 3 0 6m2-9q6 6 0 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>石声开</span>
+        </button>
+      </nav>
+    </header>
+
+    <canvas id="sculptCanvas" tabindex="0" aria-label="大理石雕塑与工匠，拖动或按左右方向键旋转，按 Home 回正"></canvas>
+    <div id="sculptorBubble" class="sculptor-bubble" hidden role="status" aria-live="polite"></div>
+
+    <div class="stage-hud">
+      <div class="status-line">
+        <span class="status-step"><b id="badge">开荒</b><span id="caption" aria-live="polite">整块卡拉拉大理石，准备落第一凿</span></span>
+        <span id="artCount" class="step-count">0 / 82</span>
+      </div>
+      <div class="tech-rail" id="techRail" aria-label="传统石雕六步技法"></div>
+      <span id="dragHint" class="drag-hint">横向拖动旋转观察</span>
+    </div>
+    <div id="warning" hidden role="status"></div>
+  </section>
+
+  <!-- RIGHT: Full-Bleed Architectural Plaster Dossier Wall -->
+  <section class="dossier" aria-label="答题与结果">
+    <div id="resumeCard" class="dossier-inner resume-view" hidden>
+      <div class="dossier-meta">
+        <span>未完成的石雕</span>
+        <span id="resumeCount" class="tabular"></span>
+      </div>
+      <div class="rule"></div>
+      <h1 class="stem">要继续雕完这块大理石吗？</h1>
+      <p class="lead">浏览器里保留了你上次的雕刻进度。可以接着往后雕，也可以清空后从一块全新原石重新开始。</p>
+      <div class="resume-actions">
+        <button id="freshStartBtn" class="btn-outline">重新开石</button>
+        <button id="continueBtn" class="btn-bronze">继续雕刻</button>
+      </div>
+    </div>
+
+    <div id="quiz" class="dossier-inner">
+      <div class="seg-track" id="segTrack" aria-hidden="true"></div>
+      <div class="dossier-meta">
+        <label class="picker">
+          <span id="progressLabel"></span>
+          <select id="questionPicker" aria-label="跳转到已答题目"></select>
+        </label>
+        <span class="tool-badge" id="actionTag"></span>
+      </div>
+      <p class="tech-note" id="techNote"></p>
+
+      <h1 id="questionText" class="stem" aria-live="polite" aria-atomic="true"></h1>
+
+      <div id="pairAnchors" class="pair-anchors" hidden>
+        <button type="button" class="anchor-card" data-side="left" title="点击直接选择 1（明显偏 A）">
+          <span class="anchor-badge">A</span><strong id="anchorLeft"></strong>
+        </button>
+        <span class="anchor-arrow" aria-hidden="true">↔</span>
+        <button type="button" class="anchor-card" data-side="right" title="点击直接选择 5（明显偏 B）">
+          <span class="anchor-badge">B</span><strong id="anchorRight"></strong>
+        </button>
+      </div>
+
+      <div id="choiceRow" aria-labelledby="questionText" role="group"></div>
+
+      <div class="impact-strip" id="impactHint"></div>
+
+      <div class="dossier-foot">
+        <button id="previousButton" class="btn-outline">← 上一题</button>
+        <span id="keyHint" class="key-hint">快捷键 1–5 落凿</span>
+        <button id="nextButton" class="btn-outline" hidden>回到进度</button>
+        <button id="revealButton" class="btn-bronze btn-reveal" hidden>等待揭晓</button>
+      </div>
+    </div>
+
+    <div id="resultPanel" class="dossier-inner result" hidden>
+      <div class="dossier-meta">
+        <span id="resultLabel"></span>
+        <span class="tool-badge" id="family"></span>
+      </div>
+      <div class="rule"></div>
+      <h1 id="resultHeading" class="result-title" tabindex="-1"></h1>
+      <div class="switch-row" id="candidateNav" hidden>
+        <button id="prevType" class="btn-outline" aria-label="上一个并列角色">←</button>
+        <select id="typeList" aria-label="切换并列角色"></select>
+        <button id="nextType" class="btn-outline" aria-label="下一个并列角色">→</button>
+      </div>
+      <h2 id="title" class="result-sub"></h2>
+      <p id="intro" class="lead"></p>
+      <div class="axes" id="axes"></div>
+      <div class="dossier-foot">
+        <button id="edit" class="btn-outline">← 修改答案</button>
+        <button id="details" class="btn-outline">查看解读</button>
+        <button id="restart" class="btn-bronze">再雕一次</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="studio">
+  <form method="dialog"><button class="close" aria-label="关闭">×</button></form>
+  <h2>工坊预览</h2>
+  <p>拖动滑块查看从一整块卡拉拉大理石到纯白雕像的六步技法演变，关闭后不改动答案。</p>
+  <input type="range" min="0" max="82" value="0" id="scrub" aria-label="预览进度">
+  <div class="stops">
+    <button data-step="0">原石</button>
+    <button data-step="14">定线</button>
+    <button data-step="28">粗胚</button>
+    <button data-step="42">中胚</button>
+    <button data-step="56">细雕</button>
+    <button data-step="69">精修</button>
+    <button data-step="82">抛光</button>
+  </div>
+  <p id="studioState"></p>
+  <div class="dialog-actions"><button id="clear" class="btn-outline">重新开石</button><form method="dialog"><button class="btn-bronze">返回答题</button></form></div>
+  <small>前 32 题决定四字母倾向（16 种人格），后 50 题独立记录五项特质并影响雕塑肌理光泽。</small>
+</dialog>
+
+<dialog id="report">
+  <form method="dialog"><button class="close" aria-label="关闭">×</button></form>
+  <h2 id="reportTitle"></h2>
+  <div id="reportBody"></div>
+  <small>前 32 题与后 50 题为两套独立量表。分数反映本次作答倾向，不是人群排名或临床诊断。</small>
+</dialog>
+
+<dialog id="confirmReset">
+  <h2>重新开一块大理石？</h2>
+  <p>这会清除本机保存的本次雕刻进度。</p>
+  <form method="dialog" class="dialog-actions"><button value="cancel" class="btn-outline">保留进度</button><button value="reset" class="btn-bronze">重新开石</button></form>
+</dialog>
+
+<noscript>请开启 JavaScript 后再进入大理石雕塑工坊。</noscript>
+<script type="module" src="./app.js?v=20261222-m17v8"></script>
+</body>
+</html>

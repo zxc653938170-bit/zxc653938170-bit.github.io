@@ -1,0 +1,11 @@
+/* SIL Open Font License 1.1. License texts for both families are in assets/ and embedded with the standalone page. */
+@font-face{font-family:Print;src:url("assets/mincho.woff2") format("woff2");font-weight:400 700;font-display:swap}
+@font-face{font-family:Text;src:url("assets/gothic.woff2") format("woff2");font-weight:400 850;font-display:swap}
+@font-face{font-family:Folio;src:url("assets/folio.woff2") format("woff2");font-weight:450 650;font-display:swap}
+@font-face{font-family:Folio;src:url("assets/folio-italic.woff2") format("woff2");font-style:italic;font-weight:500;font-display:swap}
+:root{
+  --page:#faf8f1; --ink:#1e3435; --mute:#596462; --faint:#636f6d; --rule:#d9d9ce; --red:#ae4426; --pine:#184946; --tomato:#d55530; --paper:#fffefa;
+  --serif:Print,"Noto Serif SC","Songti SC",SimSun,serif;
+  --sans:Text,"Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
+  --roman:Folio,"Times New Roman",serif;
+}

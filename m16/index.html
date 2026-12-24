@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5efe5">
+  <title>一纸成形 · MBTI 折纸人格测试</title>
+  <link rel="icon" href="./favicon.svg">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="./style.css?v=20261220-ux1">
+  <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+  <script src="../scales.js"></script>
+  <script src="../profiles.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="../index.html" aria-label="一纸成形，返回画廊">
+    <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ba6b37" d="m12 0 5 5-5 5-5-5ZM5 7l5 5-5 5-5-5Zm14 0 5 5-5 5-5-5Zm-7 7 5 5-5 5-5-5Z"/></svg>
+    <b>一纸成形</b><span>MBTI ORIGAMI</span>
+  </a>
+  <nav>
+    <button id="workshop" aria-haspopup="dialog">工坊预览</button>
+    <button id="sound" aria-label="纸声" aria-pressed="true">
+      <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 7h4l5-4v14l-5-4H2Z" fill="currentColor" opacity=".74"/><path class="wave" d="M14 7q3 3 0 6m2-9q6 6 0 12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+      <span>纸声开</span>
+    </button>
+  </nav>
+</header>
+<main>
+  <section class="stage" aria-label="立体折纸展台">
+    <canvas id="foldCanvas" tabindex="0" aria-label="立体纸艺，横向拖动或按左右方向键旋转，按 Home 回到正面"></canvas>
+    <div class="stage-top"><span id="phase">阶段一 · 素纸起基</span><span id="artCount">0 / 82</span></div>
+    <div class="stage-bottom">
+      <div class="caption"><b id="badge">折纸</b><span id="caption" aria-live="polite">准备压出第一道折痕</span></div>
+      <span id="dragHint">左右拖动可旋转立体折纸</span>
+    </div>
+    <div id="warning" hidden role="status"></div>
+  </section>
+  <section class="pane" aria-label="答题与结果">
+    <article id="quiz" class="card">
+      <div class="track"><div id="progressBar"></div></div>
+      <div class="row meta">
+        <label class="picker"><span id="progressLabel"></span><select id="questionPicker" aria-label="跳转到已答题目"></select></label>
+        <span class="tag" id="actionTag"></span>
+      </div>
+      <h1 id="questionText" aria-live="polite" aria-atomic="true"></h1>
+      <div id="pairAnchors" class="pair-anchors" hidden>
+        <button type="button" class="anchor-card" data-side="left" title="点击直接选择 1（明显偏 A）"><span class="anchor-badge">A</span><strong id="anchorLeft"></strong></button>
+        <span class="anchor-arrow" aria-hidden="true">↔</span>
+        <button type="button" class="anchor-card" data-side="right" title="点击直接选择 5（明显偏 B）"><span class="anchor-badge">B</span><strong id="anchorRight"></strong></button>
+      </div>
+      <div id="choiceRow" aria-labelledby="questionText" role="group"></div>
+      <div class="row foot">
+        <button id="previousButton">← 上一折</button>
+        <span id="keyHint">快捷键 1–5 作答</span>
+        <button id="nextButton" hidden>回到进度 →</button>
+        <button id="revealButton" class="primary" hidden>完成最后一折，揭晓角色</button>
+      </div>
+    </article>
+    <article id="resultPanel" class="card result" hidden>
+      <div class="row meta"><span id="resultLabel"></span><span class="tag" id="family"></span></div>
+      <h1 id="resultHeading" tabindex="-1"></h1>
+      <div class="row switch" id="candidateNav" hidden>
+        <button id="prevType" aria-label="上一个并列角色">←</button>
+        <select id="typeList" aria-label="切换并列角色"></select>
+        <button id="nextType" aria-label="下一个并列角色">→</button>
+      </div>
+      <h2 id="title"></h2><p id="intro"></p>
+      <div class="axes" id="axes"></div>
+      <div class="row foot">
+        <button id="edit">← 修改答案</button>
+        <button id="details">查看解读</button>
+        <button id="restart" class="primary">再折一次</button>
+      </div>
+    </article>
+  </section>
+</main>
+<dialog id="studio">
+  <form method="dialog"><button class="close" aria-label="关闭">×</button></form>
+  <h2>工坊预览</h2>
+  <p>拖动滑块查看纸坯的成形过程。关闭后回到原来的进度，预览不会改动你的答案。</p>
+  <input type="range" min="0" max="82" value="0" id="scrub" aria-label="预览折数">
+  <div class="stops"><button data-step="0">素纸</button><button data-step="16">纸胚</button><button data-step="36">塑形</button><button data-step="75">第 76 题</button><button data-step="82">揭晓前</button></div>
+  <p id="studioState"></p>
+  <div class="row"><button id="clear">重新开始</button><form method="dialog"><button class="primary">返回答题</button></form></div>
+  <small>答案仅保存在本机。前 32 题决定四字母倾向，后 50 题补充五项特质。<a href="../README.md" target="_blank" rel="noopener">题目来源与说明</a></small>
+</dialog>
+<dialog id="report">
+  <form method="dialog"><button class="close" aria-label="关闭">×</button></form>
+  <h2 id="reportTitle"></h2>
+  <div id="reportBody"></div>
+  <small>这是自我探索练习。量表分数反映你的本次回答，不是人群排名或临床诊断。</small>
+</dialog>
+<dialog id="confirmReset">
+  <h2>重新折一张纸？</h2>
+  <p>这会清除本机保存的本次答题进度。</p>
+  <form method="dialog" class="row"><button value="cancel">保留答案</button><button value="reset" class="primary">重新开始</button></form>
+</dialog>
+<noscript>请开启 JavaScript 后再进入折纸工坊。</noscript>
+<script type="module" src="./app.js?v=20261220-ux1"></script>
+</body>
+</html>

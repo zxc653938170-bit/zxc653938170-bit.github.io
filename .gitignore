@@ -1,0 +1,7 @@
+output/
+__pycache__/
+*.py[cod]
+.playwright-cli/
+node_modules/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,13 @@
+{
+  "sculptorGlb": true,
+  "builtInTools": true,
+  "swappableTools": true,
+  "statueRoughGlb": "./models/statue-rough.glb",
+  "statueRefinedGlb": "./models/statue-refined.glb",
+  "statueProgressiveGlb": "./models/statue-progressive.glb",
+  "statueProgressiveV2Glb": "./models/statue-progressive_v2.glb",
+  "modelPath": "./models/michelangelo.glb",
+  "michelangeloV2Glb": "./models/michelangelo_v2.glb",
+  "rigged": true,
+  "note": "v2 生产资产（保留全部 v1 备份未修改）：michelangelo_v2.glb 由 Blender 5.2 移除 41 个废弃骨骼与冗余节点（仅保留单一 17 骨 MichelangeloRig）、X 轴居中对称校正（+0.0216m）、对称重平衡围裙权重（UpperLeg.L/R 各 ~0.9%，蹲姿最大拉伸降至 2.047x / p99 1.298x），并彻底剥离烘焙木锤与平凿、密封双掌（SkinPalmFill）；于 Hand.R / Hand.L 下挂载正交 Socket_HandR / Socket_HandL 及 7 件可 O(1) 切换的风格化独立 PBR 工具网格与 Tip/Butt/Face 定位 Empty。statue-progressive_v2.glb 归一化高度 1.000、minY=0.000、精修八棱台阶底座，含 coarse_blockout / mid_claw / fine_flat 三个形变键（底部 yNorm<0.018 严格锁死 0 位移，fine_flat->Basis 各区域 RMS 0.00693-0.00748，约 2.66-2.87cm @ 3.84m）。"
+}
