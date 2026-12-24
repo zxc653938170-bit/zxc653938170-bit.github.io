@@ -213,11 +213,13 @@ def main():
 
             assert pa.locator("#revealButton").text_content() == "等待揭晓"
             spin0 = pa.evaluate("() => window.__M17Test.state.view.autoSpin")
-            pa.wait_for_timeout(550)
+            spin_t0 = time.monotonic()
+            pa.wait_for_function("start => window.__M17Test.state.view.autoSpin > start + 0.08", arg=spin0, timeout=8000)
             spin1 = pa.evaluate("() => window.__M17Test.state.view.autoSpin")
-            assert spin1 > spin0 + 0.05, f"Expected autoSpin to advance at Q82, got {spin0} -> {spin1}"
+            spin_elapsed_ms = round((time.monotonic() - spin_t0) * 1000, 1)
+            assert spin1 > spin0 + 0.08, f"Expected autoSpin to advance at Q82, got {spin0} -> {spin1}"
             pa.screenshot(path=str(scratch / "m17_q82_spin.png"))
-            print("Q82 white spin OK:", spin0, "->", spin1)
+            print(f"Q82 white spin OK: {spin0} -> {spin1} (delta={round(spin1 - spin0, 4)} in {spin_elapsed_ms}ms)")
 
             pa.locator("#revealButton").click()
             pa.wait_for_function("() => window.__M17Test.state.view.hasModel && window.__M17Test.state.view.opening >= 0.08", timeout=reveal_timeout)
