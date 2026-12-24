@@ -87,6 +87,7 @@ def preset(page, answers, cursor=None):
     )
     page.reload(wait_until="load")
     page.wait_for_function("exp => window.__M17Test && window.__M17Test.state.cursor === exp && window.__M17Test.state.view.statues.roughLoaded && window.__M17Test.state.view.statues.refinedLoaded && window.__M17Test.state.view.sculptor.source !== 'procedural'", arg=n, timeout=45000)
+    page.wait_for_load_state("networkidle", timeout=45000)
 
 
 def main():
@@ -231,6 +232,7 @@ def main():
             pa.wait_for_function("() => window.__M17Test.state.ready", timeout=reveal_timeout)
             pa.screenshot(path=str(scratch / "m17_reveal_done.png"))
             print(f"Reveal captured: white={o_white}, wash={o_wash}")
+            pa.wait_for_load_state("networkidle", timeout=45000)
             ctx_a.close()
 
             # 2) Verify Resume Card (without ?test=1) when localStorage has 82/82.
@@ -249,6 +251,7 @@ def main():
             pr.wait_for_selector("#quiz:not([hidden])")
             assert pr.locator("#artCount").text_content() == "0 / 82"
             print("Resume card & freshStartBtn OK!")
+            pr.wait_for_load_state("networkidle", timeout=45000)
             ctx_r.close()
 
             # 3) Fast regression: verify all 16 MBTI GLB reveals under reduced_motion=reduce.
@@ -257,6 +260,7 @@ def main():
             watch(p16)
             p16.goto(url, wait_until="load")
             p16.wait_for_function("() => Boolean(window.__M17Test)", timeout=45000)
+            p16.wait_for_load_state("networkidle", timeout=45000)
             sheet16 = Image.new("RGB", (360 * 4, 270 * 4), (242, 240, 236))
             d16 = ImageDraw.Draw(sheet16)
             for idx, mbti in enumerate(ORDER):
@@ -283,6 +287,7 @@ def main():
                 watch(pm)
                 pm.goto(url, wait_until="load")
                 pm.wait_for_function("() => Boolean(window.__M17Test)", timeout=45000)
+                pm.wait_for_load_state("networkidle", timeout=45000)
                 ov = pm.evaluate("() => document.documentElement.scrollWidth - innerWidth")
                 assert ov <= 1, f"Overflow at {w}x{h}: {ov}"
                 pm.screenshot(path=str(scratch / name))
