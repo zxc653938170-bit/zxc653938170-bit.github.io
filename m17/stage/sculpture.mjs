@@ -384,26 +384,62 @@ export function makeSculpture(parent) {
     }
   }
 
+  function visChainPin(o) {
+    for (let p = o; p; p = p.parent) if (!p.visible) return false;
+    return true;
+  }
+
+  // Solid, non-shrinking stone surfaces currently exposed along each pin's drill axis (origin -> dir).
+  // Includes outer monolith chunks, inner quarry-shell chunks and the progressive statue so pins never sit buried inside blocks.
+  function collectSolidPinTargets() {
+    const out = [];
+    const pushSolid = (grp) => {
+      if (!grp || !visChainPin(grp)) return;
+      grp.traverse(o => {
+        if (!o.isMesh || !visChainPin(o)) return;
+        if (o.scale.x < 0.85) return; // skip flying/shrinking peel debris well into flight; keep just-starting solid shells
+        out.push(o);
+      });
+    };
+    pushSolid(blockGroup);
+    pushSolid(shellGroup);
+    if (refinedLoaded && morphHolder.visible && visChainPin(morphHolder)) {
+      for (const e of progressiveEntries) if (e.mesh && visChainPin(e.mesh)) out.push(e.mesh);
+    }
+    return out;
+  }
+
+  function computePinSurfaceTarget(pin, stoneMeshes, rc) {
+    const originW = root.localToWorld(new T.Vector3(...pin.origin));
+    const dirW = new T.Vector3(...pin.dir).normalize().transformDirection(root.matrixWorld);
+    rc.set(originW, dirW);
+    rc.near = 0; rc.far = 2.5;
+    const hits = stoneMeshes.length ? rc.intersectObjects(stoneMeshes, false) : [];
+    const dirL = new T.Vector3(...pin.dir).normalize();
+    if (hits.length > 0) {
+      const hit = hits[0];
+      const hitLocal = root.worldToLocal(hit.point.clone());
+      const nLocal = hit.face
+        ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).transformDirection(root.matrixWorld.clone().invert()).normalize()
+        : dirL.clone().negate();
+      if (nLocal.dot(dirL) > 0) nLocal.negate();
+      return hitLocal.addScaledVector(nLocal, 0.022);
+    }
+    return new T.Vector3(...pin.fallback);
+  }
+
+  let lastPinOuterN = -999;
   function projectPinsOntoStatue() {
-    if (!progressiveEntries.length) return;
+    root.updateMatrixWorld(true);
+    blockGroup.updateMatrixWorld(true);
+    shellGroup.updateMatrixWorld(true);
     morphHolder.updateMatrixWorld(true);
-    const meshes = progressiveEntries.map(e => e.mesh);
+    const stoneMeshes = collectSolidPinTargets();
     const rc = new T.Raycaster();
     for (const pin of pins) {
-      const originW = root.localToWorld(new T.Vector3(...pin.origin));
-      const dirW = new T.Vector3(...pin.dir).normalize().transformDirection(root.matrixWorld);
-      rc.set(originW, dirW);
-      const hits = rc.intersectObjects(meshes, false);
-      if (hits.length > 0) {
-        const hit = hits[0];
-        const hitLocal = root.worldToLocal(hit.point.clone());
-        const nLocal = hit.face
-          ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).transformDirection(root.matrixWorld.clone().invert()).normalize()
-          : new T.Vector3(0, 0, 1);
-        pin.mesh.position.copy(hitLocal).addScaledVector(nLocal, 0.022);
-      } else {
-        pin.mesh.position.set(...pin.fallback);
-      }
+      pin.targetPos = computePinSurfaceTarget(pin, stoneMeshes, rc);
+      pin.mesh.position.copy(pin.targetPos);
+      pin.hasSeated = false; // re-seat on first actual appearance step, then lock
     }
   }
 
@@ -779,17 +815,35 @@ export function makeSculpture(parent) {
     const activeInner = shellGroup.visible ? animateSlabList(shellChunks, n) : 0;
 
     // ---- 2) 7 Brass pointing-machine pins (raycast-seated, smooth Q28..Q30.5 fade out!) ----
-    const pinFadeOut = n < 28.0 ? 1.0 : Math.max(0, 1 - ease((n - 28.0) / 2.5));
-    pinsGroup.visible = n >= 14.5 && pinFadeOut > 0.02;
+    const pinFadeOut = n < 30.0 ? 1.0 : Math.max(0, 1 - ease((n - 30.0) / 2.5));
+    pinsGroup.visible = n >= 14.0 && pinFadeOut > 0.02;
     let activePins = 0;
     if (pinsGroup.visible) {
+      morphHolder.visible = refinedLoaded && n >= 14;
+      blockGroup.updateMatrixWorld(true);
+      shellGroup.updateMatrixWorld(true);
+      morphHolder.updateMatrixWorld(true);
+      // Benchmark pins stay FIXED once seated: seat each pin once on the outermost solid stone face at its
+      // appearance step, then lock its position until hidden. Never chase flying/peeling shells mid-strike.
+      const needTargets = pins.some(p => (n >= p.appearStep - 1.0) && !p.hasSeated);
+      const stoneMeshes = needTargets ? collectSolidPinTargets() : null;
+      const pinRc = needTargets ? new T.Raycaster() : null;
+      lastPinOuterN = n;
       for (let i = 0; i < pins.length; i++) {
         const pin = pins[i];
-        const show = n >= pin.appearStep - 0.5;
+        // Each pin is fully present before its own strike step begins (step k runs n from k-1 to k).
+        const show = n >= pin.appearStep - 1.0;
         pin.mesh.visible = show;
         if (show) {
           pin.mesh.scale.setScalar(Math.max(0.01, pinFadeOut));
+          if (!pin.hasSeated) {
+            pin.targetPos = computePinSurfaceTarget(pin, stoneMeshes || collectSolidPinTargets(), pinRc || new T.Raycaster());
+            pin.mesh.position.copy(pin.targetPos);
+            pin.hasSeated = true;
+          }
           activePins++;
+        } else {
+          pin.hasSeated = false;
         }
       }
     }

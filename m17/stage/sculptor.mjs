@@ -1,6 +1,8 @@
 import { T, group, pi } from './geometry.mjs';
 import { GLTFLoader } from '../../m16/vendor/loaders/GLTFLoader.js';
 import { clamp, ease } from './sculpt-plan.mjs';
+import { COAX_TABLE } from './coax-table.mjs';
+import { selectCoaxEntry, baseFootMtv, footSpecFor, planBaseDetour } from './coax-select.mjs';
 
 /**
  * Parametric non-stretching Florentine trestle platform:
@@ -159,7 +161,44 @@ function lerpPose(a, b, t) {
     uY: a.uY + (b.uY - a.uY) * t,
     uZ: a.uZ + (b.uZ - a.uZ) * t,
     fX: a.fX + (b.fX - a.fX) * t,
+    fY: (a.fY || 0) + ((b.fY || 0) - (a.fY || 0)) * t,
+    fZ: (a.fZ || 0) + ((b.fZ || 0) - (a.fZ || 0)) * t,
   };
+}
+
+// Sample 9-DOF right arm curve row array (rows are [lift, r0..r8]) at lift in [0,1]
+function sampleCoaxR(entry, lift) {
+  const rows = entry.r;
+  const l = clamp(lift, rows[0][0], rows[rows.length - 1][0]);
+  for (let i = 0; i < rows.length - 1; i++) {
+    if (l <= rows[i + 1][0]) {
+      const span = Math.max(1e-6, rows[i + 1][0] - rows[i][0]);
+      const t = clamp((l - rows[i][0]) / span, 0, 1);
+      const out = new Array(9);
+      for (let k = 0; k < 9; k++) out[k] = rows[i][k + 1] + (rows[i + 1][k + 1] - rows[i][k + 1]) * t;
+      return out;
+    }
+  }
+  return rows[rows.length - 1].slice(1);
+}
+
+// Pure coax pose vector (length 33):
+// [spineX, chestX, chestY, neckY, headX, headY, headZ,
+//  l0..l8 (9), r0..r8 (9), lg0..lg7 (legL,kneeL,footL,legLZ, legR,kneeR,footR,legRZ)]
+function coaxPoseVec(entry, lift) {
+  const l = entry.l, r = sampleCoaxR(entry, lift), g = entry.lg;
+  return [
+    entry.sp[0], entry.sp[1], 0, 0, 0, 0, 0,
+    l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8],
+    r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8],
+    g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7],
+  ];
+}
+
+function lerpVec(a, b, t) {
+  const out = new Array(a.length);
+  for (let i = 0; i < a.length; i++) out[i] = a[i] + (b[i] - a[i]) * t;
+  return out;
 }
 
 /**
@@ -356,7 +395,7 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
   }
 
   function getHitTipWorld() {
-    return targetPinId ? getContactTargetWorld() : getChiselTipWorld();
+    return getChiselTipWorld();
   }
 
   function getActiveToolNames() {
@@ -420,6 +459,103 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
     if (!mf || !cb) return null;
     return Number(mf.getWorldPosition(new T.Vector3()).distanceTo(cb.getWorldPosition(new T.Vector3())).toFixed(3));
   }
+
+  // ---- Coaxial hammer + chisel control (static verified table + continuous surface servo) ----
+  // Left arm holds a verified coaxial chisel posture; right arm follows the verified swing curve
+  // so the strike face stays coaxial with the chisel shaft and behind the butt (never intersecting it).
+  let coaxBlend = 0;
+  let coaxEntry = null;
+  let coaxNeed = null;
+  let coaxJobKey = '';
+  let coaxSwitchT = 1;
+  let coaxPrevArr = null;
+  let lastCoaxArr = null;
+  let coaxStoolH = null;
+  let coaxPrevStoolH = null;
+  let coaxIsStool = false;
+  let coaxLegW = 1;
+  let coaxBodyMap = null;
+  let coaxPinMesh = null;
+  let coaxDetourMem = { dir: 0, goal: null };
+  let coaxPinMeshForId = null;
+  let coaxLastBoundsN = -999;
+  let coaxLiftSmooth = 0.75;
+  let coaxLiftCurrent = 0.75;
+  let coaxCarveStartLift = null;
+  let idleCoaxPhase = 0;
+  let idleTapArmed = true;
+  let alignOX = 0, alignOZ = 0;
+  let needInstantAlign = true;
+  let curCoaxYaw = null;
+  let wrapYCur = null;
+  let coaxPsi = null;
+  let frameCoaxTick = 0;
+  let coaxRayFrame = -999;
+  let lastCoaxSurfaceT = null;
+  let lastCoaxHitDir = null;
+  let coaxPlaceReady = false;
+  const isVisChain = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
+  const _raycaster = new T.Raycaster();
+  _raycaster.near = 0;
+  _raycaster.far = 0.62;
+
+  function curveHammerLift(lp) {
+    // C1 closed swing curve: lift(0)=0.75, peak 1 at lp=0.40, exact 0 at contact lp=0.62, back to 0.75 at lp=1
+    if (lp < 0.40) return 0.75 + 0.25 * ease(clamp(lp / 0.40, 0, 1));
+    if (lp < 0.62) return 1 - ease(clamp((lp - 0.40) / 0.22, 0, 1));
+    return ease(clamp((lp - 0.62) / 0.38, 0, 1)) * 0.75;
+  }
+
+  function idleCoaxLift(phase) {
+    // C1 smooth loop starting at 0.75 with zero slope (matches curveHammerLift(1)), dip to 0.015 inside strict window
+    return 0.015 + 0.735 * (0.5 + 0.5 * Math.cos(phase * Math.PI * 2));
+  }
+
+  function hasChiselMalletRig() {
+    const t = getActiveToolNames();
+    return (rig.source === 'glb-v2-rigged' || rig.source === 'glb-rigged')
+      && rig.tools?.mallet && rig.markers?.malletFace
+      && getActiveTipMarker() && getActiveButtMarker()
+      && t.r === 'mallet';
+  }
+
+  // Collect currently visible stone / statue meshes for contact raycasting.
+  // Excludes brass pins (handled analytically as spheres), reveal plinth, veils, and flying slabs
+  // that have started breaking away (scale < 0.995) so the chisel never chases debris.
+  function collectContactTargets(sculptRoot) {
+    const targets = [];
+    if (!sculptRoot) return targets;
+    const monolith = sculptRoot.getObjectByName('monolith');
+    const shell = sculptRoot.getObjectByName('quarry-shell');
+    const visit = (o, inSlabs) => {
+      if (!o.visible) return;
+      if (o.name === 'pointing-pins' || o.name === 'reveal-plinth') return;
+      const slabsHere = inSlabs || o === monolith || o === shell;
+      if (o.isMesh) {
+        const isVeil = o.geometry?.type === 'PlaneGeometry' || o.name === 'polishVeil';
+        if (!isVeil && !(slabsHere && o.scale.x < 0.995)) {
+          if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+          targets.push(o);
+        }
+      }
+      for (const c of o.children) visit(c, slabsHere);
+    };
+    visit(sculptRoot, false);
+    return targets;
+  }
+
+  // Near-end axial ray along the chisel shaft: starts inside the mallet-head-free zone (behind butt,
+  // ahead of chisel tip by 42cm so origin is 5.2cm behind chisel tip along -u) and probes 0.62m along u.
+  function findStoneContactPoint(tipW, uW, sculptRoot, targets) {
+    if (!sculptRoot || !targets.length) return null;
+    sculptRoot.updateMatrixWorld(true);
+    _raycaster.near = 0;
+    _raycaster.far = 0.62;
+    _raycaster.set(tipW.clone().addScaledVector(uW, -0.42), uW);
+    const hits = _raycaster.intersectObjects(targets, false);
+    return hits.length ? hits[0].point.clone() : null;
+  }
+
 
   function applyStoolAndCrouch(instant = false, dt = 0.016, isWalking = false) {
     const activeWork = state === 'carve' || state === 'idleOrbit';
@@ -504,6 +640,8 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
         lowerLegL: findBone(scene, ['lowerleg.l', 'leftleg']),
         upperLegR: findBone(scene, ['upperleg.r', 'rightupleg']),
         lowerLegR: findBone(scene, ['lowerleg.r', 'rightleg']),
+        footL: findBone(scene, ['foot.l', 'leftfoot', 'foot_l']),
+        footR: findBone(scene, ['foot.r', 'rightfoot', 'foot_r']),
       };
 
       const prevY = rig.root.position.y;
@@ -594,6 +732,16 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
     carveAge = 0;
     arrivedCarve = false;
     pendingHitCb = null;
+    alignOX = 0; alignOZ = 0;
+    coaxEntry = null; coaxNeed = null; coaxJobKey = ''; coaxPrevArr = null; lastCoaxArr = null;
+    coaxSwitchT = 1; coaxStoolH = null; coaxPinMesh = null; coaxPinMeshForId = null;
+    coaxBlend = 0; coaxLiftCurrent = 0.75;
+    curCoaxYaw = null; wrapYCur = null; lastCoaxSurfaceT = null; lastCoaxHitDir = null; coaxPlaceReady = false; coaxRayFrame = -999; coaxPsi = null;
+    needInstantAlign = true;
+    idleCoaxPhase = 0;
+    idleTapArmed = true;
+    coaxCarveStartLift = null;
+    coaxLiftSmooth = 0.75;
     syncActiveTools();
   }
 
@@ -614,12 +762,15 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
     tapFired = [false, false];
     pendingHitCb = onHit;
 
+    coaxCarveStartLift = null;
     if (instant) {
       orbitAngle = targetAngle;
       orbitRadius = targetRadius;
       state = 'idleOrbit';
       applyStoolAndCrouch(true, 0.016, false);
+      needInstantAlign = true;
       syncActiveTools();
+      // Defer hit callback one tick? Keep original synchronous behavior for reduced-motion tests.
       onHit?.(getHitTipWorld());
       pendingHitCb = null;
       return;
@@ -628,6 +779,7 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
     stateAge = 0;
     carveAge = 0;
     arrivedCarve = false;
+    coaxPlaceReady = false;
     syncActiveTools();
   }
 
@@ -637,6 +789,7 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
     carveAge = 0;
     arrivedCarve = false;
     pendingHitCb = null;
+    coaxCarveStartLift = null;
     undoStartLook = lookAtCam; // Smooth monotonic ramp (eliminates 0.12s whiplash dip!)
     orbitAngle = wrapAngle(orbitAngle);
 
@@ -680,7 +833,7 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
 
   const headWorld = new T.Vector3();
 
-  function update(dt, camera) {
+  function update(dt, camera, ttYawCur, ttYawGoal = null) {
     clock += dt;
     stateAge += dt;
 
@@ -693,7 +846,14 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
       walkPhase += dt * (state === 'carve' ? 14.5 : 6.2);
     }
 
-    if (state === 'idleOrbit' && Math.abs(angDiff) <= 0.03) {
+    const coaxWanted = hasChiselMalletRig()
+      && (state === 'carve' || state === 'idleOrbit')
+      && sculptProgress < 82
+      && actionVariant !== 'mark_vert' && actionVariant !== 'mark_horiz'
+      && technique !== 'rasp' && technique !== 'polish'
+      && COAX_TABLE.length > 0;
+
+    if (state === 'idleOrbit' && Math.abs(angDiff) <= 0.03 && !coaxWanted) {
       idlePauseTimer += dt;
       if (idlePauseTimer > 4.2) {
         idlePauseTimer = 0;
@@ -789,7 +949,17 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
 
     const rhBase = crouching ? RH_CROUCH : (rp.highBlend > 0.5 ? RH_HIGH : RH_MID);
 
-    if (state === 'idleOrbit' && !isWalking) {
+    // Coaxial hammer + chisel control (shared continuous lift across waitMove / carve / idleOrbit)
+    const coaxOK = coaxWanted;
+    const curCoaxJobKey = [
+      rp.wantsStool ? 1 : 0, targetPinId || '', targetAngle.toFixed(3),
+      targetY.toFixed(3), (targetImpact[0] || 0).toFixed(3), (targetImpact[2] || 0).toFixed(3),
+    ].join('|');
+    const coaxJobFresh = (curCoaxJobKey === coaxJobKey);
+    let fireStrike = false, fireIdleTap = false;
+    coaxLiftCurrent = coaxLiftSmooth;
+
+    if (state === 'idleOrbit' && (!isWalking || coaxOK)) {
       if (isMark) {
         const sweep = Math.sin(clock * 2.4);
         const vert = actionVariant === 'mark_vert';
@@ -814,6 +984,26 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
           ambientCooldown = 0.72;
           onAmbientTap?.(getChiselTipWorld(), 0.22);
         }
+      } else if (coaxOK) {
+        const idleReady = coaxPlaceReady && coaxJobFresh && Math.abs(angDiff) <= 0.10 && coaxSwitchT >= 0.999;
+        if (idleReady) {
+          idleCoaxPhase = (idleCoaxPhase + dt * 0.58) % 1;
+          const liftVal = idleCoaxLift(idleCoaxPhase);
+          coaxLiftSmooth = liftVal;
+          coaxLiftCurrent = liftVal;
+          if (!isWalking) {
+            if (idleCoaxPhase > 0.46 && idleCoaxPhase < 0.54 && idleTapArmed && idlePauseTimer > 0.25 && ambientCooldown <= 0) {
+              idleTapArmed = false;
+              ambientCooldown = 0.5;
+              fireIdleTap = true;
+            }
+            if (idleCoaxPhase < 0.40 || idleCoaxPhase > 0.60) idleTapArmed = true;
+            ambientCooldown -= dt;
+          }
+        } else {
+          coaxLiftSmooth += (0.75 - coaxLiftSmooth) * Math.min(1, dt * 10);
+          coaxLiftCurrent = coaxLiftSmooth;
+        }
       } else {
         const cyc = (clock * (technique === 'claw' ? 2.6 : 1.9)) % 1;
         const lift = cyc < 0.56 ? ease(cyc / 0.56) : 1 - ease((cyc - 0.56) / 0.24);
@@ -830,15 +1020,21 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
         }
       }
     } else if (state === 'carve') {
-      const waitMove = !arrivedCarve && (
-        Math.abs(angDiff) > 0.22 ||
-        Math.abs(rig.root.position.y - desiredRootY) > 0.12
-      ) && stateAge < 0.68;
+      const coaxReadyNow = coaxPlaceReady && coaxJobFresh && Math.abs(angDiff) <= 0.12 && coaxSwitchT >= 0.999 && coaxBlend > 0.98;
+      const waitMove = !arrivedCarve && (coaxOK
+        ? (!coaxReadyNow && stateAge < 2.8)
+        : ((Math.abs(angDiff) > 0.22 || Math.abs(rig.root.position.y - desiredRootY) > 0.12) && stateAge < 0.68));
 
       if (waitMove) {
-        uArmRX = baseR.uX - 0.24; uArmRY = baseR.uY - 0.38; uArmRZ = baseR.uZ - 0.22; fArmRX = baseR.fX - 0.20;
-        uArmLX = baseL.uX; uArmLY = baseL.uY; uArmLZ = baseL.uZ; fArmLX = baseL.fX;
+        if (coaxOK) {
+          coaxLiftSmooth += (0.75 - coaxLiftSmooth) * Math.min(1, dt * 10);
+          coaxLiftCurrent = coaxLiftSmooth;
+        } else {
+          uArmRX = baseR.uX - 0.24; uArmRY = baseR.uY - 0.38; uArmRZ = baseR.uZ - 0.22; fArmRX = baseR.fX - 0.20;
+          uArmLX = baseL.uX; uArmLY = baseL.uY; uArmLZ = baseL.uZ; fArmLX = baseL.fX;
+        }
       } else {
+        if (!arrivedCarve) coaxCarveStartLift = coaxLiftSmooth;
         arrivedCarve = true;
         carveAge += dt;
 
@@ -926,42 +1122,60 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
               ? 1 - ease((lp - 0.42) / 0.22)
               : ease((lp - 0.64) / 0.36) * 0.22;
 
-          const hatchBias = actionVariant === 'claw_hatch_l'
-            ? 0.14
-            : actionVariant === 'claw_hatch_r'
-              ? -0.14
-              : (actionVariant === 'claw_sweep' || actionVariant === 'flat_slice')
-                ? (ease(lp) - 0.5) * 0.24
-                : 0;
+          if (coaxOK) {
+            // Continuous coaxial swing: curve starts/ends at 0.75, hits exact lift=0 at lp=0.62 (tap trigger)
+            const rawLift = curveHammerLift(lp);
+            const blendT = coaxCarveStartLift == null ? 1 : ease(clamp(carveAge / 0.12, 0, 1));
+            const liftVal = coaxCarveStartLift == null ? rawLift : coaxCarveStartLift + (rawLift - coaxCarveStartLift) * blendT;
+            coaxLiftSmooth = liftVal;
+            coaxLiftCurrent = liftVal;
 
-          uArmLX = baseL.uX;
-          uArmLY = baseL.uY + hatchBias * (actionVariant === 'claw_sweep' || actionVariant === 'flat_slice' ? 1 : lift);
-          uArmLZ = baseL.uZ;
-          fArmLX = baseL.fX;
-
-          uArmRX = baseR.uX - lift * wAmp;
-          uArmRY = baseR.uY - lift * ySwing;
-          uArmRZ = baseR.uZ - lift * zSwing;
-          fArmRX = baseR.fX - lift * fAmp;
-          chestY = -lift * (isPitch ? 0.18 : 0.10) + (1 - lift) * 0.02;
-          spineX = (crouching ? 0.24 : (rp.highBlend > 0.5 ? -0.04 : 0.06)) + (isPitch ? (1 - lift) * 0.05 : 0);
-
-          if (lp >= 0.62 && !tapFired[tapIdx]) {
-            tapFired[tapIdx] = true;
-            const tip = getHitTipWorld();
-            if (pendingHitCb && tapIdx === 0) {
-              pendingHitCb(tip);
-              pendingHitCb = null;
-            } else {
-              onAmbientTap?.(tip, strikeAmt);
+            if (lp >= 0.62 && !tapFired[tapIdx]) {
+              tapFired[tapIdx] = true;
+              fireStrike = { tapIdx };
             }
-          }
-          if (p >= 1) {
-            if (sculptProgress >= 82) {
-              state = 'waitReveal'; stateAge = 0; carveAge = 0; targetAngle = -0.96; targetY = 0; crouching = false;
-              syncActiveTools();
-            } else {
-              state = 'idleOrbit'; stateAge = 0; carveAge = 0; idlePauseTimer = 0.9;
+            if (p >= 1) {
+              idleCoaxPhase = 0;
+              idleTapArmed = true;
+              if (sculptProgress >= 82) {
+                state = 'waitReveal'; stateAge = 0; carveAge = 0; targetAngle = -0.96; targetY = 0; crouching = false;
+                syncActiveTools();
+              } else {
+                state = 'idleOrbit'; stateAge = 0; carveAge = 0; idlePauseTimer = 0.9;
+              }
+            }
+          } else {
+            const hatchBias = actionVariant === 'claw_hatch_l'
+              ? 0.14
+              : actionVariant === 'claw_hatch_r'
+                ? -0.14
+                : (actionVariant === 'claw_sweep' || actionVariant === 'flat_slice')
+                  ? (ease(lp) - 0.5) * 0.24
+                  : 0;
+
+            uArmLX = baseL.uX;
+            uArmLY = baseL.uY + hatchBias * (actionVariant === 'claw_sweep' || actionVariant === 'flat_slice' ? 1 : lift);
+            uArmLZ = baseL.uZ;
+            fArmLX = baseL.fX;
+
+            uArmRX = baseR.uX - lift * wAmp;
+            uArmRY = baseR.uY - lift * ySwing;
+            uArmRZ = baseR.uZ - lift * zSwing;
+            fArmRX = baseR.fX - lift * fAmp;
+            chestY = -lift * (isPitch ? 0.18 : 0.10) + (1 - lift) * 0.02;
+            spineX = (crouching ? 0.24 : (rp.highBlend > 0.5 ? -0.04 : 0.06)) + (isPitch ? (1 - lift) * 0.05 : 0);
+
+            if (lp >= 0.62 && !tapFired[tapIdx]) {
+              tapFired[tapIdx] = true;
+              fireStrike = { tapIdx };
+            }
+            if (p >= 1) {
+              if (sculptProgress >= 82) {
+                state = 'waitReveal'; stateAge = 0; carveAge = 0; targetAngle = -0.96; targetY = 0; crouching = false;
+                syncActiveTools();
+              } else {
+                state = 'idleOrbit'; stateAge = 0; carveAge = 0; idlePauseTimer = 0.9;
+              }
             }
           }
         }
@@ -1002,31 +1216,459 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null) {
     neckY += dCamYaw * 0.25 * lookAtCam;
     headY += dCamYaw * 0.55 * lookAtCam;
 
-    poseBone(B.spine, spineX, 0, 0);
-    poseBone(B.chest, chestX, chestY, 0);
-    poseBone(B.neck, 0, neckY, 0);
-    poseBone(B.head, headX, headY, headZ);
-    poseBone(B.upperArmL, uArmLX, uArmLY, uArmLZ);
-    poseBone(B.forearmL, fArmLX, fArmLY, fArmLZ);
-    poseBone(B.upperArmR, uArmRX, uArmRY, uArmRZ);
-    poseBone(B.forearmR, fArmRX, fArmRY, fArmRZ);
-    poseBone(B.upperLegL, legL, 0, legLZ);
-    poseBone(B.lowerLegL, kneeL, 0, 0);
-    poseBone(B.upperLegR, legR, 0, legRZ);
-    poseBone(B.lowerLegR, kneeR, 0, 0);
+    const ncRootY = desiredRootY;
+    const ncStoolVis = !!(rp.wantsStool && desiredRootY > 0.12);
+    const ncArr = [
+      spineX, chestX, chestY, neckY, headX, headY, headZ,
+      uArmLX, uArmLY, uArmLZ, fArmLX, fArmLY, fArmLZ, 0, 0, 0,
+      uArmRX, uArmRY, uArmRZ, fArmRX, fArmRY, fArmRZ, 0, 0, 0,
+      legL, kneeL, 0, legLZ, legR, kneeR, 0, legRZ,
+    ];
 
-    // The projected brass pin is the real contact surface for point-pin work.
-    // Keep the complete rig together while the strike settles so the chisel tip,
-    // pin and mallet remain coaxial in the visible frame.
-    if (state === 'carve' && arrivedCarve && getActiveTipMarker()) {
-      const target = getContactTargetLocal();
-      const tipW = getActiveTipMarker().getWorldPosition(new T.Vector3());
-      const tipP = parent.worldToLocal(tipW.clone());
-      const weight = clamp(carveAge / 0.12);
-      anchor.position.x += (target[0] - tipP.x) * weight;
-      anchor.position.z += (target[2] - tipP.z) * weight;
-      rig.root.position.y += (target[1] - tipP.y) * weight;
-      if (rig.stool.visible) rig.stool.userData.setLift(rig.root.position.y);
+    const coaxTargetBlend = (coaxOK && (state === 'carve' || state === 'idleOrbit')) ? 1 : 0;
+    coaxBlend = needInstantAlign ? coaxTargetBlend : coaxBlend + (coaxTargetBlend - coaxBlend) * Math.min(1, dt * 16);
+    if (Math.abs(coaxTargetBlend - coaxBlend) < 0.002) coaxBlend = coaxTargetBlend;
+    coaxSwitchT = needInstantAlign ? 1 : Math.min(1, coaxSwitchT + dt * 6.5);
+
+    // Plinth base OBB in parent (turntable) local XZ for exact shared footprint clearance (selection + runtime)
+    const baseRectT = (() => {
+      const sc = parent.getObjectByName('sculpture');
+      const mo = sc ? sc.getObjectByName('monolith') : null;
+      const bm = mo ? mo.children.find(ch => ch.isMesh && ch.geometry?.parameters?.width > 2.0) : null;
+      if (!bm || !isVisChain(bm) || !bm.geometry) return null;
+      if (!bm.geometry.boundingBox) bm.geometry.computeBoundingBox();
+      const bb = bm.geometry.boundingBox;
+      const cxL = (bb.min.x + bb.max.x) * 0.5, czL = (bb.min.z + bb.max.z) * 0.5;
+      parent.updateMatrixWorld(true);
+      const pC = parent.worldToLocal(bm.localToWorld(new T.Vector3(cxL, bb.max.y, czL)));
+      const pX = parent.worldToLocal(bm.localToWorld(new T.Vector3(bb.max.x, bb.max.y, czL)));
+      const pZ = parent.worldToLocal(bm.localToWorld(new T.Vector3(cxL, bb.max.y, bb.max.z)));
+      const vx = pX.x - pC.x, vzX = pX.z - pC.z, vz = pZ.z - pC.z, vxZ = pZ.x - pC.x;
+      return {
+        cx: pC.x, cz: pC.z,
+        hx: Math.hypot(vx, vzX),
+        hz: Math.hypot(vxZ, vz),
+        angle: Math.atan2(-vzX, vx),
+      };
+    })();
+
+    // Station-level table selection (jobKey excludes state / sculptProgress / targetRadius so strikes never switch poses)
+    if (coaxTargetBlend > 0) {
+      const cPx = Math.sin(targetAngle) * targetRadius;
+      const cPz = Math.cos(targetAngle) * targetRadius;
+      const pinC = targetPinId ? (getPinLocal?.(targetPinId) || null) : null;
+      const desX0 = pinC ? pinC[0] : (targetImpact[0] || 0);
+      const desZ0 = pinC ? pinC[2] : (targetImpact[2] || 0.5);
+      const cPsi = Math.atan2(desX0 - cPx, desZ0 - cPz);
+      const jobKey = curCoaxJobKey;
+      if (jobKey !== coaxJobKey || !coaxEntry) {
+        if (!coaxBodyMap && B) {
+          // One-time exact rig calibration of spine-chain bone positions in anchor local space (rig.root.y = 0).
+          // Lets yaw-search score true torso/head occlusion per candidate posture instead of assuming an upright torso.
+          coaxBodyMap = new Map();
+          const svX = anchor.position.x, svZ = anchor.position.z, svRY = anchor.rotation.y, svRootY = rig.root.position.y;
+          anchor.position.set(0, 0, 0); anchor.rotation.set(0, 0, 0);
+          for (const ce of COAX_TABLE) {
+            const co = coaxPoseVec(ce, 0);
+            rig.root.position.y = 0;
+            poseBone(B.spine, co[0], 0, 0); poseBone(B.chest, co[1], co[2], 0);
+            poseBone(B.neck, 0, co[3], 0); poseBone(B.head, co[4], co[5], co[6]);
+            poseBone(B.upperArmL, co[7], co[8], co[9]); poseBone(B.forearmL, co[10], co[11], co[12]); poseBone(B.handL, co[13], co[14], co[15]);
+            poseBone(B.upperArmR, co[16], co[17], co[18]); poseBone(B.forearmR, co[19], co[20], co[21]); poseBone(B.handR, co[22], co[23], co[24]);
+            poseBone(B.upperLegL, co[25], 0, co[28]); poseBone(B.lowerLegL, co[26], 0, 0); poseBone(B.footL, co[27], 0, 0);
+            poseBone(B.upperLegR, co[29], 0, co[32]); poseBone(B.lowerLegR, co[30], 0, 0); poseBone(B.footR, co[31], 0, 0);
+            anchor.updateMatrixWorld(true);
+            const bp = (bn, fb) => anchor.worldToLocal((bn || fb).getWorldPosition(new T.Vector3()));
+            const ph = bp(B.head, B.chest), pc = bp(B.chest, B.spine), ps = bp(B.spine, B.chest), pp = bp(B.hips, B.spine);
+            coaxBodyMap.set(ce, { hx: ph.x, hy: ph.y, hz: ph.z, cx: pc.x, cy: pc.y, cz: pc.z, sx: ps.x, sy: ps.y, sz: ps.z, px: pp.x, py: pp.y, pz: pp.z });
+          }
+          anchor.position.set(svX, 0, svZ); anchor.rotation.set(0, svRY, 0); rig.root.position.y = svRootY;
+          parent.updateMatrixWorld(true);
+        }
+        let camPosL = null;
+        if (camera) {
+          const camW = camera.getWorldPosition(new T.Vector3());
+          if (ttYawGoal != null) {
+            // Camera position in turntable-local frame after turntable settles to its goal yaw.
+            // parent is turntable (origin, pure Y rotation); pin/targetImpact/baseRect local coords are turntable-invariant.
+            const cg = Math.cos(ttYawGoal), sg = Math.sin(ttYawGoal);
+            camPosL = [camW.x * cg - camW.z * sg, camW.y, camW.x * sg + camW.z * cg];
+          } else {
+            const cl = parent.worldToLocal(camW);
+            camPosL = [cl.x, cl.y, cl.z];
+          }
+        }
+        const sel = selectCoaxEntry({
+          table: COAX_TABLE, wantsStool: rp.wantsStool, targetY,
+          targetXZ: [targetImpact[0], targetImpact[2]], pinCenter: pinC,
+          px: cPx, pz: cPz, psi: cPsi,
+          prevL: lastCoaxArr ? lastCoaxArr.slice(7, 16) : (coaxEntry ? coaxEntry.l : null),
+          yawSearch: true, baseRect: baseRectT,
+          camXZ: camPosL ? [camPosL[0], camPosL[2]] : null,
+          camPos: camPosL,
+          bodyMap: coaxBodyMap,
+        });
+        if (sel) {
+          if (coaxEntry && coaxBlend > 0.02) {
+            coaxPrevArr = lastCoaxArr ? lastCoaxArr.slice() : coaxPoseVec(coaxEntry, coaxLiftCurrent);
+            coaxSwitchT = needInstantAlign ? 1 : 0;
+          } else {
+            coaxPrevArr = null;
+            coaxSwitchT = 1;
+          }
+          coaxEntry = sel.entry;
+          coaxNeed = sel.need;
+          coaxJobKey = jobKey;
+          coaxPsi = sel.yaw != null ? sel.yaw : cPsi;
+          coaxIsStool = rp.wantsStool;
+          if (coaxIsStool && needInstantAlign) coaxStoolH = clamp(sel.need.hStar, 0.22, 2.38);
+          if (needInstantAlign && coaxPsi != null) { curCoaxYaw = coaxPsi; anchor.rotation.y = curCoaxYaw; }
+          coaxPinMesh = null; coaxPinMeshForId = null;
+          coaxLastBoundsN = -999; lastCoaxSurfaceT = null; lastCoaxHitDir = null; coaxRayFrame = -999;
+          coaxPlaceReady = false;
+        }
+      }
+    }
+
+    let mixCoaxArr = null;
+    if (coaxEntry) {
+      const curC = coaxPoseVec(coaxEntry, coaxLiftCurrent);
+      mixCoaxArr = (coaxPrevArr && coaxSwitchT < 1) ? lerpVec(coaxPrevArr, curC, ease(coaxSwitchT)) : curC;
+    }
+    lastCoaxArr = mixCoaxArr ? mixCoaxArr.slice() : null;
+    coaxLegW = 1; // table lg legs are solved for exact support-plane contact; never dilute with walking legs
+    const out = (mixCoaxArr && coaxBlend > 0.0001) ? lerpVec(ncArr, mixCoaxArr, coaxBlend) : ncArr;
+
+    poseBone(B.spine, out[0], 0, 0);
+    poseBone(B.chest, out[1], out[2], 0);
+    poseBone(B.neck, 0, out[3], 0);
+    poseBone(B.head, out[4], out[5], out[6]);
+    poseBone(B.upperArmL, out[7], out[8], out[9]);
+    poseBone(B.forearmL, out[10], out[11], out[12]);
+    poseBone(B.handL, out[13], out[14], out[15]);
+    poseBone(B.upperArmR, out[16], out[17], out[18]);
+    poseBone(B.forearmR, out[19], out[20], out[21]);
+    poseBone(B.handR, out[22], out[23], out[24]);
+    poseBone(B.upperLegL, out[25], 0, out[28]);
+    poseBone(B.lowerLegL, out[26], 0, 0);
+    poseBone(B.footL, out[27], 0, 0);
+    poseBone(B.upperLegR, out[29], 0, out[32]);
+    poseBone(B.lowerLegR, out[30], 0, 0);
+    poseBone(B.footR, out[31], 0, 0);
+
+    // Surface/pin placement: closed-loop on chisel tip in parent (turntable) local space.
+    // Table uses left arm (l, fixed per entry) to hold chisel in Socket_HandL, right arm (r, lift-driven) to swing mallet.
+    // So for a given coaxEntry, chisel local pose is fixed; support height is set ONLY by wrapY (rig.root.position.y).
+    const stepWrapToTarget = (targetYv, rate = 2.2, gain = 9) => {
+      if (wrapYCur == null || needInstantAlign) { wrapYCur = targetYv; return wrapYCur; }
+      const maxStepWrap = Math.max(0.003, dt * rate);
+      const stepW = clamp((targetYv - wrapYCur) * Math.min(1, dt * gain), -maxStepWrap, maxStepWrap);
+      const nextW = wrapYCur + stepW;
+      wrapYCur = Math.abs(targetYv - nextW) < 0.0004 ? targetYv : nextW;
+      return wrapYCur;
+    };
+
+    const tipMk = getActiveTipMarker();
+    const buttMk = getActiveButtMarker();
+    const coaxStateLive = !!(coaxEntry && coaxBlend > 0.01 && (state === 'carve' || state === 'idleOrbit'));
+    if (coaxStateLive && tipMk && buttMk && coaxEntry) {
+      const sculptRoot = parent.getObjectByName('sculpture');
+
+      const pinCL = targetPinId ? getPinLocal?.(targetPinId) : null;
+      if (targetPinId && (coaxPinMeshForId !== targetPinId || !coaxPinMesh || !coaxPinMesh.parent)) {
+        coaxPinMesh = null;
+        coaxPinMeshForId = targetPinId;
+        const pinsGroup = parent.getObjectByName('pointing-pins');
+        if (pinsGroup && pinCL) {
+          let bestD = 0.08;
+          for (const m of pinsGroup.children) {
+            if (!m.isMesh) continue;
+            const ml = parent.worldToLocal(m.getWorldPosition(new T.Vector3()));
+            const d = Math.hypot(ml.x - pinCL[0], ml.y - pinCL[1], ml.z - pinCL[2]);
+            if (d < bestD) { bestD = d; coaxPinMesh = m; }
+          }
+        }
+      }
+      const pinsGroupNow = coaxPinMesh ? coaxPinMesh.parent : null;
+      const pinVisChain = o => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
+      const pinActive = !!(targetPinId && coaxPinMesh && pinsGroupNow && pinVisChain(coaxPinMesh) && coaxPinMesh.scale.x > 0.25);
+
+      // Lock pin goal for pin steps (position from live mesh or getPinLocal fallback), stone goal otherwise
+      let pinCT = null, pinRL = 0.044;
+      if (targetPinId && (coaxPinMesh || pinCL)) {
+        if (coaxPinMesh) {
+          pinCT = parent.worldToLocal(coaxPinMesh.getWorldPosition(new T.Vector3()));
+          const ws = coaxPinMesh.getWorldScale(new T.Vector3()).x;
+          const ps = parent.getWorldScale(new T.Vector3()).x || 1;
+          pinRL = 0.044 * (ws / ps);
+        } else {
+          pinCT = new T.Vector3(pinCL[0], pinCL[1], pinCL[2]);
+        }
+      }
+      const usePinTarget = !!(pinCT && pinCT.lengthSq() > 1e-6);
+
+      const cPx = Math.sin(targetAngle) * targetRadius, cPz = Math.cos(targetAngle) * targetRadius;
+      const yawPsi = coaxPsi != null ? coaxPsi : Math.atan2((usePinTarget ? pinCT.x : targetImpact[0]) - cPx, (usePinTarget ? pinCT.z : targetImpact[2]) - cPz);
+      const upAxis = new T.Vector3(0, 1, 0);
+      const uDirFixed = new T.Vector3(coaxEntry.u[0], coaxEntry.u[1], coaxEntry.u[2]).normalize().applyAxisAngle(upAxis, yawPsi);
+
+      // 1) Fixed external goal desTipT (never references instantaneous tipT -> zero self-reference)
+      let desTipT = null;
+      if (usePinTarget) {
+        const R_eff = pinRL + 0.0015;
+        if (coaxIsStool) {
+          desTipT = pinCT.clone().addScaledVector(uDirFixed, -R_eff);
+        } else {
+          // Non-stool wrapY holds entry.ry so steady tip height = entry.y. Touch pin sphere on chisel-side outer surface.
+          let ox = -uDirFixed.x, oz = -uDirFixed.z;
+          const uhl = Math.hypot(ox, oz);
+          if (uhl > 0.12) { ox /= uhl; oz /= uhl; }
+          else { const l2 = Math.hypot(cPx - pinCT.x, cPz - pinCT.z) || 1; ox = (cPx - pinCT.x) / l2; oz = (cPz - pinCT.z) / l2; }
+          const dy = clamp(coaxEntry.y - pinCT.y, -0.80 * R_eff, 0.80 * R_eff);
+          const rXZ = Math.sqrt(Math.max(1e-6, R_eff * R_eff - dy * dy));
+          desTipT = new T.Vector3(pinCT.x + ox * rXZ, pinCT.y + dy, pinCT.z + oz * rXZ);
+        }
+      } else {
+        // Non-pin stone target: fixed external desTipT at exact y0 whose forward ray along uDirFixed hits real stone at ~12mm.
+        // Computed once per job (cached in lastCoaxSurfaceT), so desTipT never drifts or self-references instantaneous tipT.
+        const y0 = coaxIsStool ? (targetImpact[1] ?? targetY) : coaxEntry.y;
+        if (!lastCoaxSurfaceT || Math.abs(sculptProgress - coaxLastBoundsN) > 0.45) {
+          const targets = collectContactTargets(sculptRoot);
+          coaxLastBoundsN = sculptProgress;
+          coaxRayFrame = frameCoaxTick;
+          parent.updateMatrixWorld(true);
+          if (sculptRoot) sculptRoot.updateMatrixWorld(true);
+          let uxH = uDirFixed.x, uzH = uDirFixed.z;
+          const ulH = Math.hypot(uxH, uzH);
+          if (ulH < 1e-4) { uxH = 0; uzH = -1; } else { uxH /= ulH; uzH /= ulH; }
+          const pxH = -uzH, pzH = uxH;
+          const ctY = Math.cos(yawPsi), stY = Math.sin(yawPsi);
+          const tipRxE = coaxEntry.tip[0] * ctY + coaxEntry.tip[2] * stY;
+          const tipRzE = -coaxEntry.tip[0] * stY + coaxEntry.tip[2] * ctY;
+          const footSpecP = footSpecFor(coaxIsStool);
+          const sFine = [0, -0.04, 0.04, -0.08, 0.08, -0.13, 0.13, -0.19, 0.19, -0.26, 0.26, -0.34, 0.34, -0.42, 0.42];
+          const rFine = [0.0, 0.025, 0.055, 0.1, 0.15, 0.22, 0.3, 0.4, 0.52];
+          // Temporarily force DoubleSide so FrontSide box inner walls are never invisible to raycasts (sync-only, restored in finally).
+          const uniqMats = [];
+          for (const m of targets) {
+            const list = Array.isArray(m.material) ? m.material : [m.material];
+            for (const mat of list) if (mat && !uniqMats.includes(mat)) uniqMats.push(mat);
+          }
+          const savedSides = uniqMats.map(mat => mat.side);
+          uniqMats.forEach(mat => { mat.side = T.DoubleSide; });
+          const backProbe = 0.45;
+          const scanTip = (maxGap, earlyExit) => {
+            let best = null, bestS = Infinity;
+            try {
+              for (let si = 0; si < sFine.length; si++) {
+                const sOff = sFine[si];
+                const bx = targetImpact[0] + pxH * sOff, bz = targetImpact[2] + pzH * sOff;
+                for (let ri = 0; ri < rFine.length; ri++) {
+                  const rBack = rFine[ri];
+                  const txC = bx - uxH * rBack, tzC = bz - uzH * rBack;
+                  // Raycaster intersects in WORLD space: convert parent-local start & tip to world explicitly.
+                  // First crossing hf[0] must lie at/after tip (shaft clear, tip not inside stone) AND be a front-facing outer surface
+                  // (face normal opposes ray dir, excluding far-wall exit hits from inside a solid block).
+                  const tipL = new T.Vector3(txC, y0, tzC);
+                  const tipW = parent.localToWorld(tipL.clone());
+                  const startW = parent.localToWorld(new T.Vector3(txC - uDirFixed.x * backProbe, y0 - uDirFixed.y * backProbe, tzC - uDirFixed.z * backProbe));
+                  const dirW = tipW.clone().sub(startW).normalize();
+                  const distSL = startW.distanceTo(tipW);
+                  if (distSL < 1e-5) continue;
+                  const localPerWorld = backProbe / distSL;
+                  _raycaster.near = 0; _raycaster.far = (backProbe + maxGap) / localPerWorld;
+                  _raycaster.set(startW, dirW);
+                  const hf = targets.length ? _raycaster.intersectObjects(targets, false) : [];
+                  if (!hf.length) continue;
+                  const h0 = hf[0];
+                  if (h0.distance < distSL - 0.001) continue;
+                  if (h0.face) {
+                    const nW = h0.face.normal.clone().transformDirection(h0.object.matrixWorld);
+                    if (nW.dot(dirW) > -0.05) continue;
+                  }
+                  const gap = Math.max(0, h0.distance - distSL) * localPerWorld;
+                  if (gap < 0.002 || gap > maxGap) continue;
+                  let baseP = 0;
+                  if (baseRectT) {
+                    const [mx, mz] = baseFootMtv(txC - tipRxE, tzC - tipRzE, yawPsi, footSpecP, baseRectT, 0.045);
+                    baseP = Math.hypot(mx, mz) * 90;
+                  }
+                  const sc = Math.abs(gap - 0.012) * 30 + Math.abs(sOff) * 0.5 + rBack * 0.2 + baseP;
+                  if (sc >= bestS) continue;
+                  // 6-axis inside-volume vote on tipW (same criterion as external verifier): rejects overlapping-block pockets
+                  // where hf[0] is a neighbour slab face 6mm ahead but tip still sits inside an enclosing monolith/shell block.
+                  let insideVotes = 0, checked = 0;
+                  _raycaster.near = 0.0005; _raycaster.far = 3.0;
+                  const axes = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+                  for (let ai = 0; ai < 6; ai++) {
+                    const dv = new T.Vector3(axes[ai][0], axes[ai][1], axes[ai][2]);
+                    _raycaster.set(tipW, dv);
+                    const hi = _raycaster.intersectObjects(targets, false);
+                    if (!hi.length || !hi[0].face) continue;
+                    checked++;
+                    const nWI = hi[0].face.normal.clone().transformDirection(hi[0].object.matrixWorld);
+                    if (nWI.dot(dv) > 0) insideVotes++;
+                  }
+                  if (checked >= 4 && insideVotes >= 4) continue;
+                  bestS = sc; best = tipL;
+                  if (earlyExit && baseP < 1e-6 && gap >= 0.006 && gap <= 0.024) return best;
+                }
+              }
+              return best;
+            } finally {
+              uniqMats.forEach((mat, i) => { mat.side = savedSides[i]; });
+            }
+          };
+          let bestTip = targets.length ? scanTip(0.06, true) : null;
+          if (!bestTip && targets.length) bestTip = scanTip(0.12, false);
+          lastCoaxSurfaceT = bestTip || new T.Vector3(targetImpact[0], y0, targetImpact[2]);
+          lastCoaxHitDir = uDirFixed.clone();
+        }
+        desTipT = lastCoaxSurfaceT.clone();
+      }
+      if (!desTipT) desTipT = new T.Vector3(targetImpact[0], coaxIsStool ? (targetImpact[1] ?? coaxEntry.y) : coaxEntry.y, targetImpact[2]);
+
+      // 2) Yaw -> fixed station azimuth psi (fixed external goal -> shortest-angle convergence, zero limit cycle)
+      if (curCoaxYaw == null) curCoaxYaw = yawPsi;
+      curCoaxYaw = needInstantAlign
+        ? yawPsi
+        : wrapAngle(curCoaxYaw + shortestAngle(curCoaxYaw, yawPsi) * Math.min(1, dt * 14));
+
+      // 3) Support height: exact identity seatTop = wrapY + fr (sole on seat), non-stool wrapY = entry.ry (sole at 0.004)
+      rig.root.position.y = wrapYCur != null ? wrapYCur : rig.root.position.y;
+      anchor.rotation.set(0, curCoaxYaw, 0);
+      let wrapY, stShow, seatH = null, wrapDes = null;
+      if (coaxIsStool) {
+        wrapDes = clamp(desTipT.y - coaxEntry.tip[1], 0.22 - coaxEntry.fr, 2.38 - coaxEntry.fr);
+        wrapY = stepWrapToTarget(wrapDes, 2.2, 11);
+        seatH = wrapY + coaxEntry.fr;
+        stShow = seatH > 0.2;
+        coaxStoolH = seatH;
+      } else {
+        wrapDes = coaxEntry.ry;
+        wrapY = stepWrapToTarget(wrapDes, 3.2, 14);
+        const curSeatH = wrapY - wrapDes + 0.004; // exact sole height during descent from a higher stool step
+        stShow = curSeatH > 0.13;
+        seatH = stShow ? curSeatH : null;
+      }
+
+      rig.root.position.y = wrapY;
+      rig.stool.visible = stShow;
+      if (stShow && seatH != null) rig.stool.userData.setLift(seatH);
+      parent.updateMatrixWorld(true);
+      rig.root.updateMatrixWorld(true);
+      if (stShow) rig.stool.updateMatrixWorld(true);
+
+      // 4) Exact anchor XZ placement: tipInAnchor XZ is invariant to anchor translation/rotation,
+      // so A_des = desTipT - rotY(curCoaxYaw)*tipInAnchor is exact on every frame (transit and steady state).
+      anchor.position.set(px + alignOX, 0, pz + alignOZ);
+      parent.updateMatrixWorld(true);
+      anchor.updateMatrixWorld(true);
+      const tipNowW = tipMk.getWorldPosition(new T.Vector3());
+      const tipInA = anchor.worldToLocal(tipNowW.clone());
+      const lx = tipInA.x, lz = tipInA.z;
+      const cy = Math.cos(curCoaxYaw), sy = Math.sin(curCoaxYaw);
+      const adX = desTipT.x - (lx * cy + lz * sy);
+      const adZ = desTipT.z - (-lx * sy + lz * cy);
+      let nx = anchor.position.x, nz = anchor.position.z;
+      const kA = needInstantAlign ? 1 : Math.min(1, dt * 14);
+      const maxStepA = needInstantAlign ? 999 : Math.max(0.01, dt * 4.2);
+      // Smooth tangent-orbit detour around plinth; goal position is never offset, straight line resumes as soon as visible.
+      // Orbit direction lock resets automatically when job target changes (>0.35m) or after arrival (goal visible).
+      let goalX = adX, goalZ = adZ;
+      if (needInstantAlign) {
+        coaxDetourMem.dir = 0;
+        coaxDetourMem.goal = null;
+      } else if (baseRectT) {
+        [goalX, goalZ] = planBaseDetour(nx, nz, adX, adZ, curCoaxYaw, footSpecFor(stShow), baseRectT, 0.04, coaxDetourMem);
+      }
+      let sx = (goalX - nx) * kA, sz = (goalZ - nz) * kA;
+      const sLen = Math.hypot(sx, sz);
+      if (sLen > maxStepA) { sx *= maxStepA / sLen; sz *= maxStepA / sLen; }
+      nx += sx; nz += sz;
+
+      // Plinth footprint protection (same OBB SAT model as coax-select; selPad 0.055 > runtime pad 0.035 so zero push at steady state)
+      if (baseRectT) {
+        const [mx, mz] = baseFootMtv(nx, nz, curCoaxYaw, footSpecFor(stShow), baseRectT, 0.035);
+        nx += mx; nz += mz;
+      }
+
+      anchor.position.set(nx, 0, nz);
+      alignOX = nx - px; alignOZ = nz - pz;
+      parent.updateMatrixWorld(true);
+      rig.root.updateMatrixWorld(true);
+      let tipT = parent.worldToLocal(tipMk.getWorldPosition(new T.Vector3()));
+
+      // Post-placement footprint check (unpadded base OBB vs support footprint box)
+      let footInBaseGeom = false;
+      if (baseRectT) {
+        const [cmx, cmz] = baseFootMtv(nx, nz, curCoaxYaw, footSpecFor(stShow), baseRectT, 0);
+        footInBaseGeom = (cmx !== 0 || cmz !== 0);
+      }
+
+      const servoErrNow = tipT.distanceTo(desTipT);
+      const yawErrNow = Math.abs(shortestAngle(curCoaxYaw, yawPsi));
+      const wrapErrNow = wrapDes == null ? 0 : Math.abs(wrapY - wrapDes);
+      coaxPlaceReady = servoErrNow < 0.012 && wrapErrNow < 0.015 && yawErrNow < 0.05 && !footInBaseGeom;
+
+      frameCoaxTick++;
+      anchor.userData.coaxDebug = {
+        live: true,
+        y: coaxEntry.y, h0: coaxEntry.h0, lift: +coaxLiftCurrent.toFixed(3), blend: +coaxBlend.toFixed(3), swT: +coaxSwitchT.toFixed(3),
+        align: [+alignOX.toFixed(4), seatH == null ? null : +seatH.toFixed(4), +alignOZ.toFixed(4)],
+        pinActive, usePinTarget, isStool: coaxIsStool, supportY: +(stShow && seatH != null ? seatH : 0.004).toFixed(4),
+        entryY: +tipT.y.toFixed(4), footInBaseGeom, wrapY: +rig.root.position.y.toFixed(4), stShow,
+        tipT: [+tipT.x.toFixed(4), +tipT.y.toFixed(4), +tipT.z.toFixed(4)],
+        desTipT: [+desTipT.x.toFixed(4), +desTipT.y.toFixed(4), +desTipT.z.toFixed(4)],
+        pinCT: pinCT ? [+pinCT.x.toFixed(4), +pinCT.y.toFixed(4), +pinCT.z.toFixed(4)] : null,
+        yaw: +anchor.rotation.y.toFixed(4), legW: 1, ready: coaxPlaceReady,
+      };
+    } else {
+      const decay = needInstantAlign ? 1 : Math.min(1, dt * 6);
+      alignOX += (0 - alignOX) * decay;
+      alignOZ += (0 - alignOZ) * decay;
+      if (Math.abs(alignOX) < 0.0005 && Math.abs(alignOZ) < 0.0005) { alignOX = 0; alignOZ = 0; }
+      anchor.position.set(px + alignOX, 0, pz + alignOZ);
+      if (curCoaxYaw != null) {
+        const faceYaw = Math.atan2(-px, -pz);
+        const ny = wrapAngle(curCoaxYaw + shortestAngle(curCoaxYaw, faceYaw) * Math.min(1, dt * 8));
+        anchor.rotation.y = ny;
+        curCoaxYaw = Math.abs(shortestAngle(ny, faceYaw)) < 0.015 ? null : ny;
+      } else {
+        anchor.rotation.y = faceStoneYaw;
+      }
+      // Original pin/single-tool settle alignment for non-hammer tools (faded out by coaxBlend)
+      if (state === 'carve' && arrivedCarve && getActiveTipMarker()) {
+        const target = getContactTargetLocal();
+        const tipW = getActiveTipMarker().getWorldPosition(new T.Vector3());
+        const tipP = parent.worldToLocal(tipW.clone());
+        const weight = clamp(carveAge / 0.12) * (1 - coaxBlend);
+        anchor.position.x += (target[0] - tipP.x) * weight;
+        anchor.position.z += (target[2] - tipP.z) * weight;
+        rig.root.position.y += (target[1] - tipP.y) * weight;
+      }
+      if (rig.stool.visible && rig.root.position.y > 0.12) rig.stool.userData.setLift(rig.root.position.y);
+      rig.root.updateMatrixWorld(true);
+      wrapYCur = rig.root.position.y;
+      coaxStoolH = null;
+      coaxPlaceReady = false;
+      anchor.userData.coaxDebug = { live: false, blend: +coaxBlend.toFixed(3), lift: +coaxLiftCurrent.toFixed(3), footInBaseGeom: false };
+    }
+    needInstantAlign = false;
+
+    // Fire deferred strike / ambient tap callbacks AFTER alignment so particles burst at the real contact point
+    if (fireStrike) {
+      const tip = getHitTipWorld();
+      if (pendingHitCb && fireStrike.tapIdx === 0) {
+        const cb = pendingHitCb;
+        pendingHitCb = null;
+        cb(tip);
+      } else {
+        onAmbientTap?.(tip, strikeAmt);
+      }
+    }
+    if (fireIdleTap) {
+      onAmbientTap?.(getChiselTipWorld(), 0.18);
     }
   }
 

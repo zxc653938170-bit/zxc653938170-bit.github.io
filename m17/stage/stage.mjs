@@ -448,7 +448,7 @@ export class SculptStage {
     // Update particles, drifting marble dust motes & rigged mini Michelangelo
     this.particles.update(dt);
     this.dustMotes.update(dt, moodP);
-    this.sculptor.update(dt, this.camera, this.turntable.rotation.y);
+    this.sculptor.update(dt, this.camera, this.turntable.rotation.y, this.yaw + targetInspect);
 
     // Project Michelangelo head position for the comic speech bubble overlay
     const bubblePt = this.sculptor.getHeadScreenPos(this.camera, this.canvas.clientWidth, this.canvas.clientHeight);
