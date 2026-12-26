@@ -165,7 +165,7 @@ export class SculptStage {
       const tech = this.action?.technique;
       const soft = tech === 'flat' || tech === 'rasp' || tech === 'polish' || tech === 'mark';
       this.particles.burst(localTip, power > 0.5 ? 10 : 4, Math.max(0.32, power * 0.65), tech === 'polish', soft);
-    }, pinId => this.sculpture.getPinLocal(pinId));
+    }, pinId => this.sculpture.getPinLocal(pinId), (angle, y, yLo, yHi) => this.sculpture.measureSurfaceStandOff(angle, y, yLo, yHi));
 
     // Load gorgeous Tripo marble statues + Michelangelo GLB asynchronously (no blocking!)
     this.assetsReady = Promise.all([

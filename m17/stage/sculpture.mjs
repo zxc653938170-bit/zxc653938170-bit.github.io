@@ -925,6 +925,78 @@ export function makeSculpture(parent) {
     lastDebug.shellCoreFrontVisible = false;
   }
 
+  const _soRaycaster = new T.Raycaster();
+  const _soOrig = new T.Vector3();
+  const _soDir = new T.Vector3();
+  const _soHitL = new T.Vector3();
+  const _soInvParent = new T.Matrix4();
+
+  function collectVisibleSolidMeshes(out) {
+    const roots = [blockGroup, shellGroup, backMatrixGroup, morphHolder];
+    for (const grp of roots) {
+      if (!grp || !grp.visible) continue;
+      grp.traverse(o => {
+        if (!o.isMesh || !o.visible || o === polishVeil) return;
+        let p = o.parent;
+        while (p && p !== grp) {
+          if (!p.visible) return;
+          p = p.parent;
+        }
+        out.push(o);
+      });
+    }
+  }
+
+  /**
+   * Cast horizontal rays inward from r = 3.2m along dirXZ(angle) against all visible
+   * stone blocks, shells, backing matrix & morphed statue meshes.
+   * Returns { tipSurfaceR, bodyObstacleR } in turntable (parent) local radial coords.
+   */
+  function measureSurfaceStandOff(angle, targetY, bodyMinY = 0, bodyMaxY = 1.96) {
+    parent.updateMatrixWorld(true);
+    const meshes = [];
+    collectVisibleSolidMeshes(meshes);
+    if (!meshes.length) return { tipSurfaceR: null, bodyObstacleR: null };
+
+    const sx = Math.sin(angle);
+    const cz = Math.cos(angle);
+    const tx = cz;
+    const tz = -sx;
+    _soInvParent.copy(parent.matrixWorld).invert();
+
+    const castOne = (y, lat) => {
+      const ox = sx * 3.2 + tx * lat;
+      const oz = cz * 3.2 + tz * lat;
+      _soOrig.set(ox, y, oz).applyMatrix4(parent.matrixWorld);
+      _soDir.set(-sx, 0, -cz).transformDirection(parent.matrixWorld).normalize();
+      _soRaycaster.set(_soOrig, _soDir);
+      _soRaycaster.near = 0.01;
+      _soRaycaster.far = 3.4;
+      const hits = _soRaycaster.intersectObjects(meshes, false);
+      if (!hits.length) return null;
+      _soHitL.copy(hits[0].point).applyMatrix4(_soInvParent);
+      return _soHitL.x * sx + _soHitL.z * cz;
+    };
+
+    let tipSurfaceR = null;
+    for (const lat of [-0.10, 0, 0.10]) {
+      const r = castOne(targetY, lat);
+      if (r != null && (tipSurfaceR == null || r > tipSurfaceR)) tipSurfaceR = r;
+    }
+
+    let bodyObstacleR = null;
+    const yLo = Math.max(0.08, bodyMinY + 0.12);
+    const yHi = Math.max(yLo + 0.2, bodyMaxY + 0.08);
+    for (let i = 0; i < 5; i++) {
+      const y = yLo + (yHi - yLo) * (i / 4);
+      for (const lat of [-0.30, 0, 0.30]) {
+        const r = castOne(y, lat);
+        if (r != null && (bodyObstacleR == null || r > bodyObstacleR)) bodyObstacleR = r;
+      }
+    }
+    return { tipSurfaceR, bodyObstacleR };
+  }
+
   return {
     root,
     blockGroup,
@@ -943,5 +1015,6 @@ export function makeSculpture(parent) {
     getAssetsState: () => ({ roughLoaded, refinedLoaded }),
     getSculptDebug: () => ({ ...lastDebug }),
     getPinLocal,
+    measureSurfaceStandOff,
   };
 }

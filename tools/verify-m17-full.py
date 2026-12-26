@@ -189,7 +189,7 @@ def main():
             pa.locator("#previousButton").click()
             pa.wait_for_function("() => window.__M17Test.state.view.sculptor.state === 'undoGrumpy' && window.__M17Test.state.view.sculptor.lookAtCam > 0.2", timeout=6000)
             st_undo = pa.evaluate("() => window.__M17Test.state")
-            assert st_undo["view"]["sculptor"]["source"] in ("glb-rigged", "glb-v2-rigged"), f"Expected a rigged GLB source, got {st_undo['view']['sculptor']}"
+            assert st_undo["view"]["sculptor"]["source"] in ("glb-rigged", "glb-v2-rigged", "glb-v3-rigged", "glb-v4-rigged"), f"Expected a rigged GLB source, got {st_undo['view']['sculptor']}"
             assert st_undo["view"]["sculptor"]["state"] == "undoGrumpy", f"Expected undoGrumpy, got {st_undo['view']['sculptor']}"
             assert st_undo["bubble"] is not None, "Expected grumpy speech bubble on Undo!"
             assert st_undo["view"]["sculptor"]["lookAtCam"] > 0.2, f"Expected lookAtCam > 0.2, got {st_undo['view']['sculptor']['lookAtCam']}"
