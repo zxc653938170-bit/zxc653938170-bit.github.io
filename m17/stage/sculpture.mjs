@@ -1,6 +1,7 @@
 import { T, group, getMarbleTextures, getQuarryGuideVertTexture, getQuarryGuideFullTexture, getClawBumpTexture, getSoftDustTexture } from './geometry.mjs';
 import { GLTFLoader } from '../../m16/vendor/loaders/GLTFLoader.js';
 import { plan, STAGE_RANGES, clamp, ease } from './sculpt-plan.mjs';
+import { fetchGlbWithFallback } from './glb-fetch.mjs?v=20261226-m17v17';
 
 const REGION_IDS = {
   all: 0,
@@ -452,33 +453,6 @@ export function makeSculpture(parent) {
     return [local.x, local.y, local.z];
   }
 
-async function fetchGlbWithRetry(url, { retries = 2, timeoutMs = 25000 } = {}) {
-  let lastErr;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, { signal: ac.signal, cache: 'default' });
-      if (!res.ok) throw Error('HTTP ' + res.status);
-      const expectedLen = Number(res.headers.get('content-length') || 0);
-      const bytes = await res.arrayBuffer();
-      if (bytes.byteLength < 20) throw Error('GLB 文件不完整');
-      if (expectedLen > 0 && bytes.byteLength < expectedLen) throw Error('GLB 下载被截断');
-      const dv = new DataView(bytes);
-      if (dv.getUint32(0, true) !== 0x46546c67 || dv.getUint32(4, true) !== 2) throw Error('无效 glTF 2.0');
-      return bytes;
-    } catch (err) {
-      lastErr = err;
-      if (attempt < retries) {
-        await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  throw lastErr || Error('GLB 下载失败');
-}
-
   async function loadAssets({ isMobile = false, isWebGL2 = true } = {}) {
     try {
       const candidates = [
@@ -489,7 +463,7 @@ async function fetchGlbWithRetry(url, { retries = 2, timeoutMs = 25000 } = {}) {
       let lastErr = null;
       for (const url of candidates) {
         try {
-          bytes = await fetchGlbWithRetry(url, { retries: isMobile ? 2 : 1, timeoutMs: isMobile ? 28000 : 18000 });
+          bytes = await fetchGlbWithFallback(url, { isMobile });
           break;
         } catch (err) {
           lastErr = err;

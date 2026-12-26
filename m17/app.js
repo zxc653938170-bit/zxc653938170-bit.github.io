@@ -1,4 +1,4 @@
-import { SculptStage } from './stage/stage.mjs';
+import { SculptStage } from './stage/stage.mjs?v=20261226-m17v17';
 import { StoneSound } from './stage/StoneSound.js';
 import { plan, phase, strikePower, GRUMPY_LINES, TECHNIQUES, STAGE_RANGES } from './stage/sculpt-plan.mjs';
 

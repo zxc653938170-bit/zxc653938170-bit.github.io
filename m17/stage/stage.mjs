@@ -1,8 +1,8 @@
 import { T, group, disposeTree, pi, getSoftDustTexture } from './geometry.mjs';
-import { makeSculpture } from './sculpture.mjs';
-import { makeSculptor } from './sculptor.mjs';
+import { makeSculpture } from './sculpture.mjs?v=20261226-m17v17';
+import { makeSculptor } from './sculptor.mjs?v=20261226-m17v17';
 import { makeStoneParticles } from './particles.mjs';
-import { loadModel } from './model.mjs';
+import { loadModel } from './model.mjs?v=20261226-m17v17';
 import { plan, imprint, ease, clamp, strikePower } from './sculpt-plan.mjs';
 import { computeSculptStyle } from './sculpt-style.mjs';
 
@@ -205,35 +205,21 @@ export class SculptStage {
       this.particles.burst(localTip, power > 0.5 ? 10 : 4, Math.max(0.32, power * 0.65), tech === 'polish', soft);
     }, pinId => this.sculpture.getPinLocal(pinId), (angle, y, yLo, yHi) => this.sculpture.measureSurfaceStandOff(angle, y, yLo, yHi));
 
-    // Load Tripo marble statue + Michelangelo GLB asynchronously with mobile-friendly pacing & status notice
-    const loadOpts = { isMobile: this.isMobile, isWebGL2: this.isWebGL2 };
-    const slowTimer = setTimeout(() => {
-      this._setStageNotice('3D 模型加载中，弱网环境下请稍候…');
-    }, 1200);
-    const loadAllAssets = async () => {
-      let statueOk = false;
-      let sculptorOk = false;
-      if (this.isMobile) {
-        // Sequential on mobile: avoids saturating cellular/WeChat connections and halves peak ArrayBuffer RAM
-        statueOk = await this.sculpture.loadAssets(loadOpts);
-        this.renderFrame(0);
-        sculptorOk = await this.sculptor.tryLoadCustomGLB(undefined, loadOpts);
-      } else {
-        [statueOk, sculptorOk] = await Promise.all([
-          this.sculpture.loadAssets(loadOpts),
-          this.sculptor.tryLoadCustomGLB(undefined, loadOpts),
-        ]);
-      }
-      clearTimeout(slowTimer);
-      if (!statueOk || !sculptorOk) {
-        this._setStageNotice('部分 3D 模型加载受限（已切换轻量模式），网络稳定后刷新可恢复完整细节。');
-      } else {
-        this._setStageNotice('');
-      }
-      this.renderFrame(0);
-      return statueOk && sculptorOk;
+    // Detect legacy WebGL1 GPUs where 41-bone skinning may exceed vertex uniform limits
+    const glCtx = this.renderer.getContext();
+    const maxVertUniforms = glCtx ? glCtx.getParameter(glCtx.MAX_VERTEX_UNIFORM_VECTORS) : 256;
+    const hasFloatTex = this.isWebGL2 || !!this.renderer.extensions.get('OES_texture_float');
+    this.preferLowBoneRig = !hasFloatTex && maxVertUniforms < 180;
+
+    // Load Michelangelo FIRST on mobile (visible at Q0!), then progressive statue in background.
+    this._assetLoadOpts = {
+      isMobile: this.isMobile,
+      isWebGL2: this.isWebGL2,
+      preferLowBoneRig: this.preferLowBoneRig,
     };
-    this.assetsReady = loadAllAssets();
+    this._statueLoadedOk = false;
+    this._sculptorLoadedOk = false;
+    this.assetsReady = this._loadAllAssets();
 
     this.reduce = matchMedia('(prefers-reduced-motion: reduce)');
     this.n = 0;
@@ -283,18 +269,80 @@ export class SculptStage {
     c.addEventListener('dblclick', () => { this.yaw = 0; });
   }
 
-  _setStageNotice(msg) {
+  async _loadAllAssets() {
+    const loadOpts = this._assetLoadOpts;
+    const slowTimer = setTimeout(() => {
+      if (!this._sculptorLoadedOk) {
+        this._setStageNotice('3D 工匠加载中，弱网环境下请稍候…');
+      }
+    }, 1200);
+
+    try {
+      if (this.isMobile) {
+        // Mobile first paint priority: Michelangelo (1.55MB, visible immediately at Q0!) BEFORE statue (3.07MB, hidden inside stone block at Q0-Q13!)
+        if (!this._sculptorLoadedOk) {
+          this._sculptorLoadedOk = await this.sculptor.tryLoadCustomGLB(undefined, loadOpts);
+          if (this._sculptorLoadedOk) {
+            clearTimeout(slowTimer);
+            this._setStageNotice('');
+          }
+          this.renderFrame(0);
+        }
+        if (!this._statueLoadedOk) {
+          this._statueLoadedOk = await this.sculpture.loadAssets(loadOpts);
+          this.renderFrame(0);
+        }
+      } else {
+        const [statueOk, sculptorOk] = await Promise.all([
+          this._statueLoadedOk ? Promise.resolve(true) : this.sculpture.loadAssets(loadOpts),
+          this._sculptorLoadedOk ? Promise.resolve(true) : this.sculptor.tryLoadCustomGLB(undefined, loadOpts),
+        ]);
+        this._statueLoadedOk = statueOk;
+        this._sculptorLoadedOk = sculptorOk;
+      }
+    } finally {
+      clearTimeout(slowTimer);
+    }
+
+    if (!this._sculptorLoadedOk) {
+      this._setStageNotice('工匠模型加载受限（已切换简化外观）', { retryable: true });
+    } else if (!this._statueLoadedOk) {
+      this._setStageNotice('石雕细模加载受限', { retryable: true });
+    } else {
+      this._setStageNotice('');
+    }
+    this.renderFrame(0);
+    return this._statueLoadedOk && this._sculptorLoadedOk;
+  }
+
+  _setStageNotice(msg, { retryable = false } = {}) {
     const el = typeof document !== 'undefined' ? document.getElementById('warning') : null;
     if (!el) return;
     if (!msg) {
       if (el.dataset.stageNotice === '1') {
         el.hidden = true;
+        el.innerHTML = '';
         delete el.dataset.stageNotice;
       }
       return;
     }
-    el.textContent = msg;
     el.dataset.stageNotice = '1';
+    el.textContent = '';
+    const span = document.createElement('span');
+    span.textContent = msg;
+    el.appendChild(span);
+    if (retryable) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'retry-btn';
+      btn.textContent = '点击重试';
+      btn.onclick = () => {
+        btn.disabled = true;
+        this._setStageNotice('正在重试加载 3D 模型…');
+        this.assetsReady = this._loadAllAssets();
+      };
+      el.appendChild(btn);
+    }
     el.hidden = false;
   }
 
@@ -499,15 +547,26 @@ export class SculptStage {
     // Camera framing: frames BOTH monolith/statue & Michelangelo while clearing mobile top header & bottom HUD
     const aspect = Math.max(0.4, this.camera.aspect);
     const short = this.canvas.clientHeight < 480;
-    const mobilePortraitStage = short && aspect < 1.25;
-    const narrowPortrait = aspect < 0.95 && !short;
+    const mobilePortraitStage = this.isMobile && aspect < 1.30;
+    const narrowPortrait = aspect < 0.95 && !short && !mobilePortraitStage;
     const showingHero = !!this.avatar;
+    const scState = mobilePortraitStage && !showingHero ? this.sculptor?.getState?.() : null;
+    const hasTallStool = !!(scState && scState.stoolVisible && scState.rootY > 1.0);
     const zoomK = waitingAt82 ? 0.94 : 1.0;
-    const focusX = showingHero ? -0.18 : -0.38;
-    // Shift focus slightly down and widen vertical span on short mobile viewports so header (47px) + HUD (58px) don't crop the plinth/head
-    const focusY = mobilePortraitStage ? 1.72 : short ? 1.82 : narrowPortrait ? 1.94 : 1.88;
-    const spanH = (mobilePortraitStage ? 6.08 : short ? 5.65 : narrowPortrait ? 6.12 : 5.62) * zoomK;
-    const spanW = (showingHero ? 5.2 : 6.55) * zoomK;
+    const focusX = mobilePortraitStage
+      ? (showingHero ? 0.0 : -0.18)
+      : (showingHero ? -0.18 : -0.38);
+    // Higher focusY shifts the tall model DOWN away from the top header buttons; generous spanH clears BOTH header & bottom HUD!
+    const ultraShortMobile = mobilePortraitStage && this.canvas.clientHeight <= 310;
+    const focusY = mobilePortraitStage
+      ? ((showingHero ? 1.98 : (hasTallStool ? 2.28 : 2.02)) - (ultraShortMobile ? 0.34 : 0))
+      : (short ? 1.82 : narrowPortrait ? 1.94 : 1.88);
+    const spanH = (mobilePortraitStage
+      ? ((showingHero ? 7.85 : (hasTallStool ? 9.10 : 8.20)) * (ultraShortMobile ? 1.08 : 1))
+      : (short ? 5.65 : narrowPortrait ? 6.12 : 5.62)) * zoomK;
+    const spanW = (mobilePortraitStage
+      ? (showingHero ? 5.6 : 7.2)
+      : (showingHero ? 5.2 : 6.55)) * zoomK;
     const span = Math.max(spanW / aspect, spanH);
     const dist = span / (2 * Math.tan(this.camera.fov * pi / 360));
     const elev = 0.24;

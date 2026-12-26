@@ -1,6 +1,7 @@
 import { T, group, disposeTree, getMarbleTextures } from './geometry.mjs';
 import { GLTFLoader } from '../../m16/vendor/loaders/GLTFLoader.js';
 import { clamp, ease } from './sculpt-plan.mjs';
+import { fetchGlbWithFallback } from './glb-fetch.mjs?v=20261226-m17v17';
 
 /**
  * Loads the real user-supplied Tripo .glb from ../m16/models/<TYPE>.glb (reuses existing assets!).
@@ -8,48 +9,13 @@ import { clamp, ease } from './sculpt-plan.mjs';
  *  - p 0.00..0.36: Pure white Carrara marble statue of the REAL target character (silhouette goosebumps!)
  *  - p 0.36..1.00: Warm-gold chisel ring sweeps bottom-to-top, peeling white marble to restore full matte color!
  */
-async function fetchHeroGlbWithRetry(url, signal, { retries = 2, timeoutMs = 28000 } = {}) {
-  let lastErr;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    if (signal?.aborted) throw signal.reason;
-    const abort = new AbortController();
-    const stop = () => abort.abort();
-    const timer = setTimeout(stop, timeoutMs);
-    signal?.addEventListener('abort', stop, { once: true });
-    try {
-      const r = await fetch(url, { signal: abort.signal, cache: 'default' });
-      if (!r.ok) throw Error('HTTP ' + r.status);
-      const expectedLen = Number(r.headers.get('content-length') || 0);
-      const bytes = await r.arrayBuffer();
-      if (bytes.byteLength < 20) throw Error('模型文件不完整');
-      if (expectedLen > 0 && bytes.byteLength < expectedLen) throw Error('模型下载被截断');
-      const head = new DataView(bytes);
-      if (head.getUint32(0, true) !== 0x46546c67 || head.getUint32(4, true) !== 2) throw Error('需要二进制 glTF 2.0');
-      return bytes;
-    } catch (err) {
-      if (signal?.aborted) throw signal.reason;
-      lastErr = err;
-      if (attempt < retries) {
-        await new Promise(resolve => setTimeout(resolve, 750 * (attempt + 1)));
-      }
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', stop);
-    }
-  }
-  throw lastErr || Error('模型加载超时');
-}
-
 export async function loadModel(type, signal, accentColor = '#b07b48', { isMobile = false, isWebGL2 = true } = {}) {
   if (!/^[IE][NS][FT][JP]$/.test(type)) throw Error('未知类型');
   const wrap = group(null, type);
   const url = new URL('../../m16/models/' + type + '.glb', import.meta.url);
   let obj, source = 'glb', bounds;
   try {
-    let bytes = await fetchHeroGlbWithRetry(url, signal, {
-      retries: isMobile ? 2 : 1,
-      timeoutMs: isMobile ? 28000 : 18000,
-    });
+    let bytes = await fetchGlbWithFallback(url, { signal, isMobile });
     if (signal.aborted) throw signal.reason;
     obj = (await new GLTFLoader().parseAsync(bytes, '')).scene;
     bytes = null;

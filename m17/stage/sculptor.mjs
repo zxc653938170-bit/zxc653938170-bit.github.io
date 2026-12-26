@@ -1,6 +1,7 @@
 import { T, group, pi } from './geometry.mjs';
 import { GLTFLoader } from '../../m16/vendor/loaders/GLTFLoader.js';
 import { clamp, ease } from './sculpt-plan.mjs';
+import { fetchGlbWithFallback } from './glb-fetch.mjs?v=20261226-m17v17';
 
 /**
  * Parametric non-stretching Florentine trestle platform:
@@ -579,47 +580,20 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
     return true;
   }
 
-  async function fetchGlbWithRetry(targetUrl, { retries = 2, timeoutMs = 25000 } = {}) {
-    let lastErr;
-    for (let attempt = 0; attempt <= retries; attempt++) {
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), timeoutMs);
-      try {
-        const res = await fetch(targetUrl, { signal: ac.signal, cache: 'default' });
-        if (!res.ok) throw Error('HTTP ' + res.status);
-        const expectedLen = Number(res.headers.get('content-length') || 0);
-        const bytes = await res.arrayBuffer();
-        if (bytes.byteLength < 20) throw Error('GLB 文件不完整');
-        if (expectedLen > 0 && bytes.byteLength < expectedLen) throw Error('GLB 下载被截断');
-        if (new DataView(bytes).getUint32(0, true) !== 0x46546c67) throw Error('无效 GLB');
-        return bytes;
-      } catch (err) {
-        lastErr = err;
-        if (attempt < retries) {
-          await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
-        }
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    throw lastErr || Error('GLB 下载失败');
-  }
-
   async function tryLoadCustomGLB(
     url = new URL('../models/michelangelo_v4.glb', import.meta.url),
-    { isMobile = false } = {}
+    { isMobile = false, preferLowBoneRig = false } = {}
   ) {
     try {
-      const candidates = [
-        ['v4', url],
-        ['v2', new URL('../models/michelangelo_v2.glb', import.meta.url)],
-        ['v1', new URL('../models/michelangelo.glb', import.meta.url)],
-      ];
+      const v4Cand = ['v4', url];
+      const v2Cand = ['v2', new URL('../models/michelangelo_v2.glb', import.meta.url)];
+      const v1Cand = ['v1', new URL('../models/michelangelo.glb', import.meta.url)];
+      const candidates = preferLowBoneRig ? [v2Cand, v4Cand, v1Cand] : [v4Cand, v2Cand, v1Cand];
       let bytes = null;
       let rigVer = 'v4';
       for (const [ver, candUrl] of candidates) {
         try {
-          bytes = await fetchGlbWithRetry(candUrl, { retries: isMobile ? 2 : 1, timeoutMs: isMobile ? 26000 : 18000 });
+          bytes = await fetchGlbWithFallback(candUrl, { isMobile });
           rigVer = ver;
           break;
         } catch (err) {
