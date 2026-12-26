@@ -10,5 +10,5 @@
   "michelangeloV2Glb": "./models/michelangelo_v2.glb",
   "michelangeloV4Glb": "./models/michelangelo_v4.glb",
   "rigged": true,
-  "note": "v4c 生产资产（保留全部 v1/v2 备份未修改）：michelangelo_v4.glb 基于用户上传的 Tripo 41 骨模型（188MB），收拢内掌并按 PCA 握孔轴向重建 Socket_HandR / Socket_HandL（右手木槌 T 头在拇指侧、左手凿子黄铜敲击帽在拇指侧、刃尖在小指侧），在 Blender 5.2 中解算并烘焙 10 条 41 骨 FK 关键帧动画（ChiselStrike_Stand / ChiselStrike_Crouch / Walk_Cycle / Mark_Vert / Mark_Horiz / Rasp_Rub / Polish_Circle / Undo_Grumpy / Wait_Reveal / Celebrate），实现自上而下垂直敲击与真实 3D 射线石面安全站距，导出 1.46MB GLB 由 Three.js AnimationMixer 直接驱动。"
+  "note": "v5 IK 生产资产（写入 michelangelo_v4.glb 路径，保留全部 v1/v2 备份未修改）：清除右/左掌内侧权重串染（97 处掌心填充顶点严格归属 R_Hand/L_Hand），采用 Blender 5.2 原生双骨 IK + 肘部极向量 + 单轴局部 X 肘铰链（夹紧肘部于肋侧），重建符合石雕生物力学的侧斜握锤、35°-40° 入石凿角、偏右前抬蓄力（f14）与同轴敲击回弹（f24-f29），并重做无烘焙偏航角的 48 帧一次播完回退生气动画（Undo_Grumpy）；配合 Three.js overlay 帧前复原与 6 关节（Waist→Spine01→Spine02→NeckTwist01/02→Head）扭腰回头，彻底根除回退旋转飞转 Bug。"
 }

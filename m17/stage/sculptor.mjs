@@ -187,13 +187,13 @@ function lerpPose(a, b, t) {
  *  - Mid  (0.95..1.72)    : flat standing + smooth blend COAX_MID <-> COAX_HIGH
  *  - Low  (targetY < 0.95): deepened grounded crouch (bootMinY=+0.009m) + COAX_LOW <-> COAX_MLOW
  */
-// Exact v4c top-to-bottom vertical-chop Blender-baked metrics (1.96m scaled)
-const V4_STAND_TIP_Y = 0.798;
-const V4_STAND_REACH_Z = 0.744;
-const V4_STAND_HAT_FRONT_Z = 0.378;
-const V4_CROUCH_TIP_Y = 0.571;
-const V4_CROUCH_REACH_Z = 0.743;
-const V4_CROUCH_HAT_FRONT_Z = 0.519;
+// Exact v5 (2-bone IK + pole-target stone-carving strike) Blender-baked metrics (1.96m scaled)
+const V4_STAND_TIP_Y = 0.668;
+const V4_STAND_REACH_Z = 0.670;
+const V4_STAND_HAT_FRONT_Z = 0.500;
+const V4_CROUCH_TIP_Y = 0.490;
+const V4_CROUCH_REACH_Z = 0.647;
+const V4_CROUCH_HAT_FRONT_Z = 0.493;
 
 function solveReachProfile(targetY, allowWork, isSingleR = false) {
   const standTipY = isSingleR ? 1.04 : V4_STAND_TIP_Y;
@@ -495,7 +495,7 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
   }
 
   function applyStoolAndCrouch(instant = false, dt = 0.016, isWalking = false) {
-    const activeWork = state === 'carve' || state === 'idleOrbit';
+    const activeWork = state === 'carve' || state === 'idleOrbit' || state === 'undoGrumpy';
     const notEnding = state !== 'waitReveal' && state !== 'celebrate';
     const isSingleR = actionVariant === 'mark_vert' || actionVariant === 'mark_horiz' || technique === 'rasp' || technique === 'polish';
     const rp = solveReachProfile(targetY, activeWork && notEnding, isSingleR);
@@ -526,8 +526,20 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
     return { rp, targetRootY };
   }
 
+  // Snapshot bone quaternions BEFORE additive yaw overlay so Three.js PropertyMixer
+  // skipping constant tracks can NEVER accumulate rotation across frames!
+  const overlayPreQ = new Map();
+
+  function restoreYawOverlay() {
+    for (const [b, q] of overlayPreQ.entries()) {
+      b.quaternion.copy(q);
+    }
+    overlayPreQ.clear();
+  }
+
   function addYawOverlay(bone, yawDelta) {
     if (!bone || !rig.rest?.has(bone) || Math.abs(yawDelta) < 1e-4) return;
+    if (!overlayPreQ.has(bone)) overlayPreQ.set(bone, bone.quaternion.clone());
     const r = rig.rest.get(bone);
     _e.set(0, yawDelta, 0, 'YXZ');
     _dw.setFromEuler(_e);
@@ -536,8 +548,8 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
   }
 
   function strikeTimeFromLp(lp, dur) {
-    // Baked clips (40f @ 30fps = 1.333s): f0=Ready, f15=Raised (0.500s), f24=Impact (0.800s), f40=Ready (1.333s)
-    const tRaised = (15 / 40) * dur;
+    // Baked clips (40f @ 30fps = 1.333s): f0=Ready, f14=Raised, f24=Impact, f29=Bounce, f40=Ready
+    const tRaised = (14 / 40) * dur;
     const tImpact = (24 / 40) * dur;
     if (lp <= 0.44) {
       return (lp / 0.44) * tRaised;
@@ -684,6 +696,7 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
         }
       }
 
+      overlayPreQ.clear();
       rig = {
         root: wrap,
         stool: rig.stool,
@@ -797,10 +810,8 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
       targetY = targetImpact[1];
       radiusOffset = rewoundAct.radiusOffset || 0;
       const rp = solveReachProfile(targetY, true);
-      targetRadius = computeTargetRadius(sculptProgress, radiusOffset, rp.wantsStool, targetImpact[0], targetImpact[2], targetY);
-      const goalAng = resolveOrbitAngle(rewoundAct);
-      const diff = shortestAngle(orbitAngle, goalAng);
-      targetAngle = wrapAngle(orbitAngle + clamp(diff, -0.35, 0.35));
+      targetRadius = computeTargetRadius(sculptProgress, radiusOffset, rp.wantsStool, targetImpact[0], targetImpact[2], targetY, orbitAngle);
+      targetAngle = orbitAngle; // Feet stay firmly planted while twisting waist to look back at user!
     } else {
       targetAngle = orbitAngle;
     }
@@ -873,21 +884,23 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
       desiredRootY = res.targetRootY;
     }
 
-    // 3) Clamped camera look angle (±60° max -> eliminates 6.42× neck collar tearing!)
+    // 3) Smooth waist-to-head camera look-back angle (up to ±122°, distributed cleanly across 6 joints!)
     let dCamYaw = 0;
     if (camera) {
       const localCam = parent.worldToLocal(camera.position.clone());
       const camYaw = Math.atan2(localCam.x - px, localCam.z - pz);
-      dCamYaw = clamp(shortestAngle(faceStoneYaw, camYaw), -Math.PI / 3, Math.PI / 3);
+      dCamYaw = clamp(shortestAngle(faceStoneYaw, camYaw), -Math.PI * 0.68, Math.PI * 0.68);
     }
 
     let targetLook = 0;
     if (state === 'undoGrumpy') {
-      const p = clamp(stateAge / 2.35);
-      if (p < 0.78) {
-        targetLook = undoStartLook + (1 - undoStartLook) * ease(p / 0.20);
+      // Smooth ramp up (0..0.35s) -> hold look-back (0.35..1.80s) -> ease back (1.80..2.35s)
+      if (stateAge < 0.35) {
+        targetLook = undoStartLook + (1 - undoStartLook) * ease(stateAge / 0.35);
+      } else if (stateAge < 1.80) {
+        targetLook = 1;
       } else {
-        targetLook = 1 - ease((p - 0.78) / 0.22);
+        targetLook = 1 - ease(clamp((stateAge - 1.80) / 0.55));
       }
     } else if (state === 'waitReveal') {
       const g = Math.sin(clock * 1.1);
@@ -933,9 +946,9 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
         chosenClip = 'Wait_Reveal';
         chosenTime = clock % wdur;
       } else if (state === 'undoGrumpy') {
-        const udur = rig.actions.Undo_Grumpy?.getClip().duration || (40 / 30);
+        const udur = rig.actions.Undo_Grumpy?.getClip().duration || (48 / 30);
         chosenClip = 'Undo_Grumpy';
-        chosenTime = (stateAge % udur);
+        chosenTime = clamp(stateAge, 0, Math.max(0, udur - 1e-4)); // One-shot clean undo clip!
         if (stateAge >= 2.35) {
           state = 'idleOrbit'; stateAge = 0; idlePauseTimer = 0.8;
           syncActiveTools();
@@ -1054,14 +1067,18 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
         }
       }
 
+      restoreYawOverlay();
       playMixerClip(chosenClip, chosenTime);
 
-      // Additive clamped camera look-back (Spine02 20% / Neck 25% / Head 55%) on top of baked clip!
+      // Zero-accumulation 6-joint waist-to-head twist look-back (扭腰回头看用户)!
       if (lookAtCam > 0.001 && Math.abs(dCamYaw) > 0.001) {
-        const clampedYaw = clamp(dCamYaw, -pi / 4, pi / 4) * lookAtCam;
-        addYawOverlay(B.chest, clampedYaw * 0.20);
-        addYawOverlay(B.neck, clampedYaw * 0.25);
-        addYawOverlay(B.head, clampedYaw * 0.55);
+        const totalYaw = dCamYaw * lookAtCam;
+        addYawOverlay(B.waist, clamp(totalYaw * 0.20, -0.42, 0.42));
+        addYawOverlay(B.spine, clamp(totalYaw * 0.18, -0.38, 0.38));
+        addYawOverlay(B.chest, clamp(totalYaw * 0.20, -0.42, 0.42));
+        addYawOverlay(B.neck,  clamp(totalYaw * 0.12, -0.28, 0.28));
+        addYawOverlay(B.neck2, clamp(totalYaw * 0.10, -0.24, 0.24));
+        addYawOverlay(B.head,  clamp(totalYaw * 0.20, -0.45, 0.45));
       }
 
       // Ground chisel/tool tip gently onto active stone/pin target during carve — NEVER pull body inside stone!
