@@ -579,22 +579,56 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
     return true;
   }
 
-  async function tryLoadCustomGLB(url = new URL('../models/michelangelo_v4.glb', import.meta.url)) {
+  async function fetchGlbWithRetry(targetUrl, { retries = 2, timeoutMs = 25000 } = {}) {
+    let lastErr;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), timeoutMs);
+      try {
+        const res = await fetch(targetUrl, { signal: ac.signal, cache: 'default' });
+        if (!res.ok) throw Error('HTTP ' + res.status);
+        const expectedLen = Number(res.headers.get('content-length') || 0);
+        const bytes = await res.arrayBuffer();
+        if (bytes.byteLength < 20) throw Error('GLB 文件不完整');
+        if (expectedLen > 0 && bytes.byteLength < expectedLen) throw Error('GLB 下载被截断');
+        if (new DataView(bytes).getUint32(0, true) !== 0x46546c67) throw Error('无效 GLB');
+        return bytes;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < retries) {
+          await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw lastErr || Error('GLB 下载失败');
+  }
+
+  async function tryLoadCustomGLB(
+    url = new URL('../models/michelangelo_v4.glb', import.meta.url),
+    { isMobile = false } = {}
+  ) {
     try {
-      let res = await fetch(url, { cache: 'no-cache' });
+      const candidates = [
+        ['v4', url],
+        ['v2', new URL('../models/michelangelo_v2.glb', import.meta.url)],
+        ['v1', new URL('../models/michelangelo.glb', import.meta.url)],
+      ];
+      let bytes = null;
       let rigVer = 'v4';
-      if (!res.ok) {
-        rigVer = 'v2';
-        res = await fetch(new URL('../models/michelangelo_v2.glb', import.meta.url), { cache: 'no-cache' });
-        if (!res.ok) {
-          rigVer = 'v1';
-          res = await fetch(new URL('../models/michelangelo.glb', import.meta.url), { cache: 'no-cache' });
-          if (!res.ok) return false;
+      for (const [ver, candUrl] of candidates) {
+        try {
+          bytes = await fetchGlbWithRetry(candUrl, { retries: isMobile ? 2 : 1, timeoutMs: isMobile ? 26000 : 18000 });
+          rigVer = ver;
+          break;
+        } catch (err) {
+          console.warn('sculptor candidate failed:', ver, err?.message);
         }
       }
-      const bytes = await res.arrayBuffer();
-      if (new DataView(bytes).getUint32(0, true) !== 0x46546c67) return false;
+      if (!bytes) return false;
       const gltf = await new GLTFLoader().parseAsync(bytes, '');
+      bytes = null;
       const scene = gltf.scene;
       const b = new T.Box3().setFromObject(scene, true);
       const sz = b.getSize(new T.Vector3());
@@ -613,7 +647,7 @@ export function makeSculptor(parent, onAmbientTap, getPinLocal = null, getSurfac
             m.roughness = 0.86;
           }
           if (m.normalMap && m.normalScale) m.normalScale.set(0.74, 0.74);
-          if (m.map) { m.map.anisotropy = 4; m.map.colorSpace = T.SRGBColorSpace; }
+          if (m.map) { m.map.anisotropy = isMobile ? 2 : 4; m.map.colorSpace = T.SRGBColorSpace; }
           m.needsUpdate = true;
         }
       });

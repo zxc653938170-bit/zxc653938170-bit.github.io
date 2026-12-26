@@ -6,7 +6,14 @@ import { loadModel } from './model.mjs';
 import { plan, imprint, ease, clamp, strikePower } from './sculpt-plan.mjs';
 import { computeSculptStyle } from './sculpt-style.mjs';
 
-function setupStudio(scene) {
+function detectMobileDevice() {
+  if (typeof window === 'undefined') return false;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+  return coarse || window.innerWidth <= 760 || /Mobi|Android|iPhone|iPad|iPod|MicroMessenger/i.test(ua);
+}
+
+function setupStudio(scene, { isMobile = false } = {}) {
   // Florentine Pietra Serena museum spotlight rig (makes pure white Carrara marble GLOW!)
   const hemi = new T.HemisphereLight(0xf6f8fb, 0x3b3833, 0.88);
   scene.add(hemi);
@@ -14,7 +21,8 @@ function setupStudio(scene) {
   const key = new T.DirectionalLight(0xfff4e0, 1.92);
   key.position.set(3.8, 7.6, 4.6);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024);
+  const shadowRes = isMobile ? 512 : 1024;
+  key.shadow.mapSize.set(shadowRes, shadowRes);
   Object.assign(key.shadow.camera, { near: 0.5, far: 22, left: -4.6, right: 4.6, top: 5.5, bottom: -3.5 });
   key.shadow.bias = -0.00035;
   key.shadow.normalBias = 0.02;
@@ -134,22 +142,52 @@ export class SculptStage {
     this.scene = new T.Scene();
     this.camera = new T.PerspectiveCamera(30, 1, 0.1, 60);
 
-    const gl = canvas.getContext('webgl2', { antialias: true, alpha: true, powerPreference: 'high-performance' });
-    this.renderer = new T.WebGLRenderer({ canvas, context: gl || undefined, alpha: true, antialias: true });
+    this.isMobile = detectMobileDevice();
+    const powerPref = this.isMobile ? 'default' : 'high-performance';
+    const gl = canvas.getContext('webgl2', { antialias: !this.isMobile, alpha: true, powerPreference: powerPref });
+    this.renderer = new T.WebGLRenderer({
+      canvas,
+      context: gl || undefined,
+      alpha: true,
+      antialias: !this.isMobile,
+      powerPreference: powerPref,
+    });
+    this.isWebGL2 = !!this.renderer.capabilities.isWebGL2;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = T.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isWebGL2 ? T.PCFSoftShadowMap : T.PCFShadowMap;
     this.renderer.outputColorSpace = T.SRGBColorSpace;
-    this.renderer.localClippingEnabled = true;
+    this.renderer.localClippingEnabled = this.isWebGL2;
     this.renderer.setClearColor(0, 0);
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.8));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, this.isMobile ? 1.35 : 1.8));
 
-    this.lights = setupStudio(this.scene);
-    try {
-      this.scene.environment = buildStudioEnv(this.renderer);
-      this.scene.environmentIntensity = 0.65;
-    } catch (e) {
-      console.warn('PMREM env fallback:', e?.message);
+    this.lights = setupStudio(this.scene, { isMobile: this.isMobile });
+    if (this.isWebGL2) {
+      try {
+        this.scene.environment = buildStudioEnv(this.renderer);
+        this.scene.environmentIntensity = this.isMobile ? 0.55 : 0.65;
+      } catch (e) {
+        console.warn('PMREM env fallback:', e?.message);
+      }
     }
+
+    // Handle mobile WebGL context loss (e.g. iOS Safari memory pressure / background tab)
+    this._onContextLost = (e) => {
+      e.preventDefault();
+      this.running = false;
+      cancelAnimationFrame(this.raf);
+      this._setStageNotice('设备显存紧张，正在尝试恢复 3D 画面…');
+    };
+    this._onContextRestored = () => {
+      this._setStageNotice('');
+      if (!this.running) {
+        this.running = true;
+        this.lastTime = performance.now();
+        this.resize();
+        this.loop(performance.now());
+      }
+    };
+    canvas.addEventListener('webglcontextlost', this._onContextLost, false);
+    canvas.addEventListener('webglcontextrestored', this._onContextRestored, false);
     this.dustMotes = makeDustMotes(this.scene);
     this.quarryKeyCol = new T.Color('#f6f8fc');
     this.galleryKeyCol = new T.Color('#fff0d6');
@@ -167,11 +205,35 @@ export class SculptStage {
       this.particles.burst(localTip, power > 0.5 ? 10 : 4, Math.max(0.32, power * 0.65), tech === 'polish', soft);
     }, pinId => this.sculpture.getPinLocal(pinId), (angle, y, yLo, yHi) => this.sculpture.measureSurfaceStandOff(angle, y, yLo, yHi));
 
-    // Load gorgeous Tripo marble statues + Michelangelo GLB asynchronously (no blocking!)
-    this.assetsReady = Promise.all([
-      this.sculpture.loadAssets(),
-      this.sculptor.tryLoadCustomGLB(),
-    ]).then(() => { this.renderFrame(0); return true; });
+    // Load Tripo marble statue + Michelangelo GLB asynchronously with mobile-friendly pacing & status notice
+    const loadOpts = { isMobile: this.isMobile, isWebGL2: this.isWebGL2 };
+    const slowTimer = setTimeout(() => {
+      this._setStageNotice('3D 模型加载中，弱网环境下请稍候…');
+    }, 1200);
+    const loadAllAssets = async () => {
+      let statueOk = false;
+      let sculptorOk = false;
+      if (this.isMobile) {
+        // Sequential on mobile: avoids saturating cellular/WeChat connections and halves peak ArrayBuffer RAM
+        statueOk = await this.sculpture.loadAssets(loadOpts);
+        this.renderFrame(0);
+        sculptorOk = await this.sculptor.tryLoadCustomGLB(undefined, loadOpts);
+      } else {
+        [statueOk, sculptorOk] = await Promise.all([
+          this.sculpture.loadAssets(loadOpts),
+          this.sculptor.tryLoadCustomGLB(undefined, loadOpts),
+        ]);
+      }
+      clearTimeout(slowTimer);
+      if (!statueOk || !sculptorOk) {
+        this._setStageNotice('部分 3D 模型加载受限（已切换轻量模式），网络稳定后刷新可恢复完整细节。');
+      } else {
+        this._setStageNotice('');
+      }
+      this.renderFrame(0);
+      return statueOk && sculptorOk;
+    };
+    this.assetsReady = loadAllAssets();
 
     this.reduce = matchMedia('(prefers-reduced-motion: reduce)');
     this.n = 0;
@@ -219,6 +281,21 @@ export class SculptStage {
       this.yaw = e.key === 'Home' ? 0 : this.yaw + (e.key === 'ArrowLeft' ? -1 : 1) * pi / 12;
     });
     c.addEventListener('dblclick', () => { this.yaw = 0; });
+  }
+
+  _setStageNotice(msg) {
+    const el = typeof document !== 'undefined' ? document.getElementById('warning') : null;
+    if (!el) return;
+    if (!msg) {
+      if (el.dataset.stageNotice === '1') {
+        el.hidden = true;
+        delete el.dataset.stageNotice;
+      }
+      return;
+    }
+    el.textContent = msg;
+    el.dataset.stageNotice = '1';
+    el.hidden = false;
   }
 
   resize() {
@@ -338,7 +415,7 @@ export class SculptStage {
 
     let avatar;
     try {
-      avatar = await loadModel(type, signal, accentColor);
+      avatar = await loadModel(type, signal, accentColor, { isMobile: this.isMobile, isWebGL2: this.isWebGL2 });
     } catch (e) {
       if (signal.aborted) return;
       throw e;
@@ -419,15 +496,17 @@ export class SculptStage {
     this.lights.key.color.copy(this.quarryKeyCol).lerp(this.galleryKeyCol, moodP);
     this.lights.rim.intensity = 1.32 + moodP * 0.36 + (waitingAt82 ? 0.14 : 0);
 
-    // Camera framing: frames BOTH monolith/statue & Michelangelo; gently pushes in at Q82 showcase!
-    const aspect = this.camera.aspect;
+    // Camera framing: frames BOTH monolith/statue & Michelangelo while clearing mobile top header & bottom HUD
+    const aspect = Math.max(0.4, this.camera.aspect);
     const short = this.canvas.clientHeight < 480;
+    const mobilePortraitStage = short && aspect < 1.25;
     const narrowPortrait = aspect < 0.95 && !short;
     const showingHero = !!this.avatar;
     const zoomK = waitingAt82 ? 0.94 : 1.0;
     const focusX = showingHero ? -0.18 : -0.38;
-    const focusY = short ? 1.84 : narrowPortrait ? 1.94 : 1.88;
-    const spanH = (short ? 5.38 : narrowPortrait ? 6.12 : 5.62) * zoomK;
+    // Shift focus slightly down and widen vertical span on short mobile viewports so header (47px) + HUD (58px) don't crop the plinth/head
+    const focusY = mobilePortraitStage ? 1.72 : short ? 1.82 : narrowPortrait ? 1.94 : 1.88;
+    const spanH = (mobilePortraitStage ? 6.08 : short ? 5.65 : narrowPortrait ? 6.12 : 5.62) * zoomK;
     const spanW = (showingHero ? 5.2 : 6.55) * zoomK;
     const span = Math.max(spanW / aspect, spanH);
     const dist = span / (2 * Math.tan(this.camera.fov * pi / 360));
@@ -470,6 +549,8 @@ export class SculptStage {
     this.running = false;
     cancelAnimationFrame(this.raf);
     this.observe.disconnect();
+    this.canvas.removeEventListener('webglcontextlost', this._onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
   }
 
   summary() {

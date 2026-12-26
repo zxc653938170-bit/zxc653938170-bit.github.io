@@ -8,22 +8,51 @@ import { clamp, ease } from './sculpt-plan.mjs';
  *  - p 0.00..0.36: Pure white Carrara marble statue of the REAL target character (silhouette goosebumps!)
  *  - p 0.36..1.00: Warm-gold chisel ring sweeps bottom-to-top, peeling white marble to restore full matte color!
  */
-export async function loadModel(type, signal, accentColor = '#b07b48') {
+async function fetchHeroGlbWithRetry(url, signal, { retries = 2, timeoutMs = 28000 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (signal?.aborted) throw signal.reason;
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
+    try {
+      const r = await fetch(url, { signal: abort.signal, cache: 'default' });
+      if (!r.ok) throw Error('HTTP ' + r.status);
+      const expectedLen = Number(r.headers.get('content-length') || 0);
+      const bytes = await r.arrayBuffer();
+      if (bytes.byteLength < 20) throw Error('模型文件不完整');
+      if (expectedLen > 0 && bytes.byteLength < expectedLen) throw Error('模型下载被截断');
+      const head = new DataView(bytes);
+      if (head.getUint32(0, true) !== 0x46546c67 || head.getUint32(4, true) !== 2) throw Error('需要二进制 glTF 2.0');
+      return bytes;
+    } catch (err) {
+      if (signal?.aborted) throw signal.reason;
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise(resolve => setTimeout(resolve, 750 * (attempt + 1)));
+      }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+    }
+  }
+  throw lastErr || Error('模型加载超时');
+}
+
+export async function loadModel(type, signal, accentColor = '#b07b48', { isMobile = false, isWebGL2 = true } = {}) {
   if (!/^[IE][NS][FT][JP]$/.test(type)) throw Error('未知类型');
   const wrap = group(null, type);
   const url = new URL('../../m16/models/' + type + '.glb', import.meta.url);
   let obj, source = 'glb', bounds;
-  const abort = new AbortController(), stop = () => abort.abort();
-  const timer = setTimeout(stop, 12000);
-  signal.addEventListener('abort', stop, { once: true });
   try {
-    const r = await fetch(url, { signal: abort.signal, cache: 'no-cache' });
-    if (!r.ok) throw Error('HTTP ' + r.status);
-    const bytes = await r.arrayBuffer();
-    const head = new DataView(bytes);
-    if (head.getUint32(0, true) !== 0x46546c67 || head.getUint32(4, true) !== 2) throw Error('需要二进制 glTF 2.0');
+    let bytes = await fetchHeroGlbWithRetry(url, signal, {
+      retries: isMobile ? 2 : 1,
+      timeoutMs: isMobile ? 28000 : 18000,
+    });
     if (signal.aborted) throw signal.reason;
     obj = (await new GLTFLoader().parseAsync(bytes, '')).scene;
+    bytes = null;
     bounds = new T.Box3().setFromObject(obj, true);
     const size = bounds.getSize(new T.Vector3());
     if (!Number.isFinite(size.length()) || Math.min(size.x, size.y, size.z) < 0.001) throw Error('无效模型');
@@ -36,9 +65,6 @@ export async function loadModel(type, signal, accentColor = '#b07b48') {
     const { makeRole } = await import('../../m16/stage/roles.mjs');
     obj = makeRole(type);
     bounds = new T.Box3().setFromObject(obj, true);
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', stop);
   }
   if (signal.aborted) { disposeTree(obj); throw signal.reason; }
 
@@ -62,7 +88,7 @@ export async function loadModel(type, signal, accentColor = '#b07b48') {
         m.metalness = 0.0;
         m.roughness = 0.88;
         if (m.normalMap && m.normalScale) m.normalScale.set(0.72, 0.72);
-        if (m.map) { m.map.anisotropy = 4; m.map.colorSpace = T.SRGBColorSpace; }
+        if (m.map) { m.map.anisotropy = isMobile ? 2 : 4; m.map.colorSpace = T.SRGBColorSpace; }
         m.needsUpdate = true;
       }
       realMats.push(m);
@@ -76,29 +102,42 @@ export async function loadModel(type, signal, accentColor = '#b07b48') {
   const bottomClip = new T.Plane(new T.Vector3(0, -1, 0), worldBaseY); // painted keeps y <= clipY
   const topClip = new T.Plane(new T.Vector3(0, 1, 0), -worldBaseY);    // marble keeps y >= clipY
 
-  const marbleShellMat = new T.MeshPhysicalMaterial({
-    color: '#f7f3ec',
-    map,
-    bumpMap,
-    bumpScale: 0.008,
-    roughness: 0.20,
-    metalness: 0.02,
-    clearcoat: 0.72,
-    clearcoatRoughness: 0.14,
-    flatShading: false,
-    clippingPlanes: [topClip],
-  });
+  const useClipReveal = isWebGL2;
+  const marbleShellMat = isMobile
+    ? new T.MeshStandardMaterial({
+        color: '#f7f3ec',
+        map,
+        bumpMap,
+        bumpScale: 0.008,
+        roughness: 0.26,
+        metalness: 0.02,
+        clippingPlanes: useClipReveal ? [topClip] : null,
+      })
+    : new T.MeshPhysicalMaterial({
+        color: '#f7f3ec',
+        map,
+        bumpMap,
+        bumpScale: 0.008,
+        roughness: 0.20,
+        metalness: 0.02,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.14,
+        flatShading: false,
+        clippingPlanes: useClipReveal ? [topClip] : null,
+      });
   const shellStand = group(wrap, 'marble-shell');
   shellStand.scale.copy(stand.scale);
   shellStand.position.copy(stand.position);
-  const shellObj = obj.clone(true);
-  shellObj.traverse(o => {
-    if (o.isMesh) {
-      o.material = marbleShellMat;
-      o.castShadow = o.receiveShadow = true;
-    }
-  });
-  shellStand.add(shellObj);
+  if (useClipReveal) {
+    const shellObj = obj.clone(true);
+    shellObj.traverse(o => {
+      if (o.isMesh) {
+        o.material = marbleShellMat;
+        o.castShadow = o.receiveShadow = true;
+      }
+    });
+    shellStand.add(shellObj);
+  }
   shellStand.visible = false;
 
   const goldCol = new T.Color(accentColor).lerp(new T.Color('#f0c878'), 0.58);
@@ -135,6 +174,21 @@ export async function loadModel(type, signal, accentColor = '#b07b48') {
 
   function setRevealProgress(p) {
     const t = clamp(p);
+    if (!useClipReveal) {
+      // Lightweight single-mesh reveal for WebGL1 fallback (no clippingPlanes, no duplicate geometry in VRAM)
+      shellStand.visible = false;
+      const w = clamp((t - 0.18) / 0.74);
+      const localY = -0.04 + ease(w) * (maxH + 0.06);
+      scanRingGroup.visible = t < 0.96 && localY <= maxH * 0.94;
+      scanRingGroup.position.y = Math.max(0.02, Math.min(maxH * 0.94, localY));
+      const hNorm = clamp(localY / Math.max(0.01, maxH));
+      const rScale = ringRadiusAt(hNorm);
+      const edgeFade = Math.sin(Math.PI * clamp(w / 0.96));
+      scanRingGroup.scale.set(rScale, 1, rScale);
+      ringMat.opacity = 0.72 * edgeFade;
+      ringHaloMat.opacity = 0.26 * edgeFade;
+      return;
+    }
     if (t >= 0.999) {
       shellStand.visible = false;
       scanRingGroup.visible = false;
